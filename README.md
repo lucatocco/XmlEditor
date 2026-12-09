@@ -1,16 +1,74 @@
-# XmlEditor — JavaFX + Maven
+<p align="center"><img src="install/xmleditor.svg" width="96" alt=""></p>
 
-A full-featured XML editor: tabs, syntax highlighting, tree view, XSD validation
-and pretty printing.
+<h1 align="center">XmlEditor</h1>
+
+<p align="center">
+A free desktop XML editor that finds the right XSD on its own, takes you to the line
+of every error, and formats XML even when it is broken.
+</p>
+
+<p align="center">
+  <a href="https://github.com/lucatocco/XmlEditor/releases/latest"><img src="https://img.shields.io/github/v/release/lucatocco/XmlEditor?label=download" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Windows | Linux">
+  <img src="https://img.shields.io/badge/language-English%20%7C%20Italiano-blue" alt="English | Italiano">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
+</p>
+
+<p align="center"><img src="docs/images/screenshot.png" alt="XmlEditor validating a purchase order: the tree, the editor on the invalid Quantity element and the log with the error"></p>
+
+## Why XmlEditor
+
+- **It finds the schema by itself.** Point it at a folder of XSD files once: every
+  document is matched by its `schemaLocation`, its namespace or its root element, and
+  the log says which schema was chosen and why. No dialog to fill in on every validation.
+- **Errors you can act on.** Each validation error carries its line and column; click it
+  and the editor jumps there. When the schema itself is broken — a missing import, an
+  unknown type — you are told which schema file and which line, instead of one cryptic
+  message.
+- **Pretty print that never loses content.** Mixed content, CDATA and
+  `xml:space="preserve"` are left alone. If the XML is not well-formed it is indented
+  anyway, changing only the whitespace between tags, and the first error is reported.
+- **Built for real-world files.** The encoding is detected from the byte order mark or the
+  XML declaration, so a Latin-1 Italian e-invoice (FatturaPA) opens with its accents
+  intact, and versioned schemas such as CBI or ISO 20022 are told apart by namespace.
+- **Nothing else to install.** The installers bundle their own Java runtime.
 
 ---
 
-## Quick start
+## Installation
+
+Download the installer for your system from the
+**[latest release](https://github.com/lucatocco/XmlEditor/releases/latest)**. It bundles
+a Java runtime, so **Java does not need to be installed** on the target machine.
+
+**Windows** — download the `.msi` and run it. Windows shows a SmartScreen warning
+because the installer is not code-signed: choose *More info* → *Run anyway*.
+
+**Linux** — download the `.deb` and install it:
 
 ```bash
-cd XmlEditor
-mvn javafx:run
+sudo apt install ./xmleditor_<version>_amd64.deb
+sudo apt remove xmleditor            # to remove it
 ```
+
+The application then appears among the installed applications, under Accessories,
+and opens `.xml` and `.xsd` files on double click. The package is built on Ubuntu
+22.04, so it installs on Ubuntu 22.04 and later, Debian 12 and Linux Mint 21/22.
+
+**Linux without root** — on a machine where you have no administrator rights,
+install under your home directory instead:
+
+```bash
+./install/install-user.sh                     # downloads the latest release
+./install/install-user.sh package.tar.gz      # or uses an archive you already have
+./install/install-user.sh --build             # or builds from source (JDK 21 + Maven)
+./install/uninstall-user.sh                   # to remove it
+```
+
+Everything goes under `~/.local` following the XDG conventions: the application in
+`~/.local/share/xmleditor`, a `xmleditor` command in `~/.local/bin`, and a menu entry
+in `~/.local/share/applications`. The archive carries its own Java runtime, so nothing
+has to be installed system-wide.
 
 ---
 
@@ -182,12 +240,30 @@ entry in `I18n.AVAILABLE`; `I18nTest` then checks it against the English catalog
 
 ---
 
-## Requirements
+## Building from source
+
+Requirements: JDK 21 or later and Maven 3.8 or later.
 
 ```bash
-java -version   # Java 21+
-mvn -version    # Maven 3.8+
+java -version
+mvn -version
 ```
+
+### Running from source
+
+```bash
+mvn javafx:run
+```
+
+### Building the packages yourself
+
+```bash
+./install/build-deb.sh                                              # Linux, needs fakeroot
+powershell -ExecutionPolicy Bypass -File install\build-msi.ps1       # Windows, needs WiX
+```
+
+`install/install.sh` is still there to build from source and install into
+`/opt/xmleditor`; it requires JDK 21 and Maven on the machine.
 
 ---
 
@@ -202,53 +278,6 @@ print idempotency, whitespace handling for mixed content and CDATA, encoding of
 non-UTF-8 files, XSD schema lookup, and the translation catalogs — a key present in
 one language but missing in the other fails the build. Tests also run in CI before
 the MSI is built.
-
----
-
-## Installation
-
-Ready-made installers for both platforms are attached to every
-[release](https://github.com/lucatocco/XmlEditor/releases). They bundle a Java
-runtime, so **Java does not need to be installed** on the target machine.
-
-**Linux** — download the `.deb` and install it:
-
-```bash
-sudo apt install ./xmleditor_<version>_amd64.deb
-sudo apt remove xmleditor            # to remove it
-```
-
-The application then appears among the installed applications, under Accessories,
-and opens `.xml` and `.xsd` files on double click. The package is built on Ubuntu
-22.04, so it installs on Ubuntu 22.04 and later, Debian 12 and Linux Mint 21/22.
-
-**Linux without root** — on a machine where you have no administrator rights,
-install under your home directory instead:
-
-```bash
-./install/install-user.sh                     # downloads the latest release
-./install/install-user.sh package.tar.gz      # or uses an archive you already have
-./install/install-user.sh --build             # or builds from source (JDK 21 + Maven)
-./install/uninstall-user.sh                   # to remove it
-```
-
-Everything goes under `~/.local` following the XDG conventions: the application in
-`~/.local/share/xmleditor`, a `xmleditor` command in `~/.local/bin`, and a menu entry
-in `~/.local/share/applications`. The archive carries its own Java runtime, so nothing
-has to be installed system-wide.
-
-**Windows** — download the `.msi` and run it. Windows shows a SmartScreen warning
-because the installer is not code-signed: choose *More info* → *Run anyway*.
-
-### Building the packages yourself
-
-```bash
-./install/build-deb.sh                                              # Linux, needs fakeroot
-powershell -ExecutionPolicy Bypass -File install\build-msi.ps1       # Windows, needs WiX
-```
-
-`install/install.sh` is still there to build from source and install into
-`/opt/xmleditor`; it requires JDK 21 and Maven on the machine.
 
 ---
 
@@ -272,6 +301,18 @@ Without `--push` nothing leaves your machine: the script prints the commands to 
 
 Versions must be `MAJOR.MINOR.PATCH` — jpackage rejects suffixes such as `-SNAPSHOT`
 in the MSI's `--app-version`.
+
+---
+
+## Contributing
+
+Found a file XmlEditor does not handle well, or a feature you miss?
+[Open an issue](https://github.com/lucatocco/XmlEditor/issues) — a sample file, with any
+sensitive data removed, makes it much faster to fix.
+
+## License
+
+XmlEditor is released under the [MIT License](LICENSE).
 
 ---
 
