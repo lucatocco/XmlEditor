@@ -99,6 +99,44 @@ public class XmlService {
         return xmlDeclaration(doc, charset) + "\n" + sw.toString().strip() + "\n";
     }
 
+    /**
+     * Esito di {@link #format}: il testo formattato e, se il documento non è ben
+     * formato, il primo errore, con riga e colonna riferite al testo formattato.
+     */
+    public record FormatResult(String text, SAXParseException error) {
+        public boolean wellFormed() {
+            return error == null;
+        }
+    }
+
+    /**
+     * Formatta il documento anche quando non è ben formato.
+     *
+     * <p>Se il parser lo accetta il risultato è quello di {@link #prettyPrint(String, Charset)}.
+     * Altrimenti lo formatta {@link LenientXmlFormatter}, cambiando solo gli spazi
+     * tra i tag, e il risultato riporta l'errore: chi deve correggerlo lo trova più
+     * facilmente in un documento indentato che in una riga sola.</p>
+     *
+     * @param xmlText testo XML grezzo
+     * @param charset encoding con cui il file verrà salvato
+     * @throws Exception per problemi che non dipendono dal documento
+     */
+    public FormatResult format(String xmlText, Charset charset) throws Exception {
+        try {
+            return new FormatResult(prettyPrint(xmlText, charset), null);
+        } catch (SAXParseException malformed) {
+            String text = LenientXmlFormatter.format(xmlText);
+            try {
+                // A volte bastava sistemare gli spazi: righe vuote prima della
+                // dichiarazione XML, per esempio
+                return new FormatResult(prettyPrint(text, charset), null);
+            } catch (SAXParseException stillMalformed) {
+                // Questo errore, a differenza del primo, ha la posizione nel testo nuovo
+                return new FormatResult(text, stillMalformed);
+            }
+        }
+    }
+
     /** Prologo coerente con l'encoding con cui il file verrà effettivamente scritto. */
     private static String xmlDeclaration(Document doc, Charset charset) {
         String version = doc.getXmlVersion() != null ? doc.getXmlVersion() : "1.0";
@@ -107,7 +145,7 @@ public class XmlService {
              + "?>";
     }
 
-    private static final String INDENT_UNIT = "    ";
+    static final String INDENT_UNIT = "    ";
 
     /**
      * Riscrive l'indentazione del sottoalbero: elimina i nodi di testo di soli

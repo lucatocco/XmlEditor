@@ -22,6 +22,7 @@ import javafx.util.Duration;
 import org.xml.sax.Attributes;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
+import org.xml.sax.SAXParseException;
 import org.xml.sax.helpers.DefaultHandler;
 
 import javax.xml.XMLConstants;
@@ -323,14 +324,24 @@ public class MainController {
         statusBar.setStatus(I18n.t("log.prettyPrinting"));
         Thread.ofVirtual().start(() -> {
             try {
-                String formatted = xmlService.prettyPrint(content, charset);
+                XmlService.FormatResult result = xmlService.format(content, charset);
                 Platform.runLater(() -> {
                     // replaceText e non setText: il pretty print resta annullabile
                     // e il documento risulta modificato finché non lo salvi
-                    editorPane.replaceText(formatted);
-                    statusBar.setStatus(I18n.t("log.prettyPrintDone"));
-                    logPane.log(I18n.t("log.prettyPrintDone"), "ok");
-                    rebuildTree(formatted);
+                    editorPane.replaceText(result.text());
+                    if (result.wellFormed()) {
+                        statusBar.setStatus(I18n.t("log.prettyPrintDone"));
+                        logPane.log(I18n.t("log.prettyPrintDone"), "ok");
+                    } else {
+                        // Formattato lo stesso: si porta il cursore sull'errore da correggere
+                        SAXParseException err = result.error();
+                        logPane.log(I18n.t("log.prettyPrintMalformed",
+                            String.valueOf(err.getLineNumber()),
+                            String.valueOf(err.getColumnNumber()), err.getMessage()), "warn");
+                        statusBar.setStatus(I18n.t("status.prettyPrintMalformed"));
+                        if (err.getLineNumber() > 0) editorPane.goToLine(err.getLineNumber());
+                    }
+                    rebuildTree(result.text());
                 });
             } catch (Exception e) {
                 Platform.runLater(() -> {

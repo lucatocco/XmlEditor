@@ -106,6 +106,139 @@ class XmlServiceTest {
     }
 
     // ──────────────────────────────────────────────
+    // PRETTY PRINT — DOCUMENTI NON BEN FORMATI
+    // ──────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("Formattazione di XML non ben formato")
+    class Malformed {
+
+        private XmlService.FormatResult format(String xml) throws Exception {
+            return service.format(xml, StandardCharsets.UTF_8);
+        }
+
+        /** Il contenuto senza spazi: l'unica cosa che la formattazione può cambiare sono gli spazi. */
+        private static String withoutWhitespace(String s) {
+            return s.replaceAll("\\s+", "");
+        }
+
+        @Test
+        @DisplayName("un documento ben formato dà lo stesso risultato del pretty print")
+        void wellFormedIsUnchanged() throws Exception {
+            String xml = "<r><a x=\"1\">v</a><b><c/></b></r>";
+
+            var result = format(xml);
+
+            assertTrue(result.wellFormed());
+            assertEquals(service.prettyPrint(xml, StandardCharsets.UTF_8), result.text());
+        }
+
+        @Test
+        @DisplayName("un tag di chiusura scritto male viene indentato come quello giusto")
+        void indentsMisspelledEndTag() throws Exception {
+            var result = format("<r><a><b>x</b></a><c>y</cc></r>");
+
+            assertEquals("""
+                <r>
+                    <a>
+                        <b>x</b>
+                    </a>
+                    <c>y</cc>
+                </r>
+                """, result.text());
+            assertFalse(result.wellFormed());
+            assertEquals(5, result.error().getLineNumber(), "l'errore va riferito al testo formattato");
+        }
+
+        @Test
+        @DisplayName("una & non codificata non impedisce la formattazione")
+        void formatsUnescapedAmpersand() throws Exception {
+            var result = format("<r><ditta>Rossi & Figli</ditta><piva>01234567890</piva></r>");
+
+            assertEquals("""
+                <r>
+                    <ditta>Rossi & Figli</ditta>
+                    <piva>01234567890</piva>
+                </r>
+                """, result.text());
+            assertFalse(result.wellFormed());
+            assertEquals(2, result.error().getLineNumber());
+        }
+
+        @Test
+        @DisplayName("un elemento mai chiuso resta aperto, senza spostare il resto")
+        void keepsUnclosedElement() throws Exception {
+            var result = format("<r><a><b>x</b></r>");
+
+            assertEquals("""
+                <r>
+                    <a>
+                        <b>x</b>
+                </r>
+                """, result.text());
+            assertFalse(result.wellFormed());
+        }
+
+        @Test
+        @DisplayName("un < nel testo resta testo")
+        void keepsStrayLessThanAsText() throws Exception {
+            var result = format("<r><cond>a < b</cond><x>1</x></r>");
+
+            assertEquals("""
+                <r>
+                    <cond>a < b</cond>
+                    <x>1</x>
+                </r>
+                """, result.text());
+        }
+
+        @Test
+        @DisplayName("contenuto misto, CDATA e xml:space restano intatti anche se il documento è rotto")
+        void preservesSignificantWhitespace() throws Exception {
+            var result = format("<r><p>ciao <b>mondo</b>  bello</p><d><![CDATA[  x  ]]></d>"
+                + "<pre xml:space=\"preserve\">  <i/>  </pre><rotto></r>");
+
+            assertTrue(result.text().contains("<p>ciao <b>mondo</b>  bello</p>"), result.text());
+            assertTrue(result.text().contains("<d><![CDATA[  x  ]]></d>"), result.text());
+            assertTrue(result.text().contains("<pre xml:space=\"preserve\">  <i/>  </pre>"), result.text());
+        }
+
+        @Test
+        @DisplayName("righe vuote prima della dichiarazione: sistemati gli spazi, il documento è valido")
+        void blankLinesBeforeDeclaration() throws Exception {
+            var result = format("\n\n<?xml version=\"1.0\"?><r><a>1</a></r>");
+
+            assertTrue(result.wellFormed(), () -> "errore inatteso: " + result.error());
+            assertEquals(service.prettyPrint("<?xml version=\"1.0\"?><r><a>1</a></r>",
+                StandardCharsets.UTF_8), result.text());
+        }
+
+        @Test
+        @DisplayName("cambia solo gli spazi, e ripetuta non cambia più nulla")
+        void onlyWhitespaceChangesAndIsIdempotent() throws Exception {
+            String[] broken = {
+                "<r><a><b>x</b></a><c>y</cc></r>",
+                "<r><a b=\"1\"<c>x</c></r>",                              // tag senza >
+                "<r><a b=\"x>testo</a></r>",                              // virgolette non chiuse
+                "<r><!-- commento mai chiuso <a>1</a></r>",
+                "<r><a>1</a></r></r><extra/>",                            // chiusure di troppo
+                "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<!DOCTYPE r [<!ENTITY e \"<x>\">]>"
+                    + "<r><a>Città &e;</a><b attr='>'>2</b><c></r>",
+                "  testo fuori <r>\n\n\n   <a>1</a>  </r>  ",
+                "<r><a>1</a><b>",                                         // file troncato
+            };
+            for (String xml : broken) {
+                String once  = format(xml).text();
+                String twice = format(once).text();
+
+                assertEquals(withoutWhitespace(xml), withoutWhitespace(once),
+                    () -> "contenuto alterato per:\n" + xml + "\n→\n" + once);
+                assertEquals(once, twice, () -> "una seconda passata cambia ancora:\n" + once);
+            }
+        }
+    }
+
+    // ──────────────────────────────────────────────
     // PRETTY PRINT — ENCODING
     // ──────────────────────────────────────────────
 
