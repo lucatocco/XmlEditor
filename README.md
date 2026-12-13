@@ -165,6 +165,15 @@ repeats it (`urn:CBI:xsd:CBIBdyPaymentRequest.00.04.00`), criterion 3 identifies
 right schema even when the XML file is named after the transaction rather than the
 format. The XSD folder is remembered across restarts.
 
+**Loading an XSD from anywhere** (`XML → Load Single XSD…`, or *Browse…* in the
+schema picker) also copies it into the configured XSD folder, together with every
+schema it reaches through `xs:import`, `xs:include` or `xs:redefine`, recursively.
+The relative folder layout is preserved from the common ancestor of the files, so
+relative `schemaLocation` values keep working; the folder is indexed recursively,
+so imported schemas in subfolders stay discoverable. Remote imports (`http…`) are
+skipped with a warning, and a failed copy never blocks validation — the file you
+selected is used as-is in that case.
+
 ### Indicators
 - **Asterisk in the tab title** (`* file.xml`) when there are unsaved changes
 - **Status bar** with current line:column, total lines, encoding and line ending
@@ -217,7 +226,8 @@ XmlEditor/
     │       │   ├── XmlSyntaxHighlighter.java
     │       │   ├── RecentFilesManager.java
     │       │   ├── LastPositionManager.java
-    │       │   └── XsdFolderManager.java
+    │       │   ├── XsdFolderManager.java   ← schema lookup + import into the folder
+    │       │   └── SecureXmlParsing.java   ← anti-XXE parser configuration
     │       ├── view/
     │       │   ├── MainStage.java               ← window, menu bar, toolbar, tabs
     │       │   ├── EditorSession.java           ← one self-contained tab

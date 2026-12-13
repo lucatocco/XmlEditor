@@ -139,8 +139,10 @@ public class SearchBar extends HBox {
         stale = false;
         if (lastQuery == null || lastQuery.isBlank()) return;
 
-        String text = editorPane.getText().toLowerCase();
-        String q = lastQuery.toLowerCase();
+        // Locale.ROOT: in turco "I".toLowerCase() diventa "ı" e la ricerca
+        // cambierebbe comportamento in base alla lingua del sistema.
+        String text = editorPane.getText().toLowerCase(java.util.Locale.ROOT);
+        String q = lastQuery.toLowerCase(java.util.Locale.ROOT);
         int idx = 0;
         while ((idx = text.indexOf(q, idx)) != -1) {
             occurrences.add(idx);

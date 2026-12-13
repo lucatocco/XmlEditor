@@ -1,6 +1,7 @@
 package it.touchinformatica.xmleditor.view;
 
 import it.touchinformatica.xmleditor.util.I18n;
+import it.touchinformatica.xmleditor.util.SecureXmlParsing;
 import javafx.application.Platform;
 import javafx.scene.control.*;
 import javafx.scene.layout.VBox;
@@ -9,12 +10,11 @@ import org.xml.sax.InputSource;
 import org.xml.sax.Locator;
 import org.xml.sax.helpers.DefaultHandler;
 
-import javax.xml.XMLConstants;
 import javax.xml.parsers.SAXParser;
-import javax.xml.parsers.SAXParserFactory;
 import java.io.StringReader;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -29,6 +29,8 @@ public class TreePane extends VBox {
     private final Label title;
     private final TreeView<XmlNode> treeView;
     private Consumer<XmlNode> onNodeSelected;
+    /** Scarta il risultato di un parsing più lento arrivato dopo uno più recente. */
+    private final AtomicLong rebuildGeneration = new AtomicLong();
 
     public TreePane() {
         title = new Label(I18n.t("panel.tree"));
@@ -58,28 +60,30 @@ public class TreePane extends VBox {
     // ──────────────────────────────────────────────
 
     public void rebuildFrom(String xmlText, Runnable onError) {
+        long gen = rebuildGeneration.incrementAndGet();
         Thread.ofVirtual().start(() -> {
             try {
-                SAXParserFactory factory = SAXParserFactory.newInstance();
-                factory.setNamespaceAware(true);
-                factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-                SAXParser parser = factory.newSAXParser();
+                SAXParser parser = SecureXmlParsing.newSecureSAXParser();
                 TreeBuilderHandler handler = new TreeBuilderHandler();
                 // StringReader e non byte UTF-8: così la dichiarazione
                 // <?xml encoding="…"?> non fa re-interpretare gli accentati
                 parser.parse(new InputSource(new StringReader(xmlText)), handler);
                 TreeItem<XmlNode> root = handler.getRoot();
                 Platform.runLater(() -> {
+                    if (gen != rebuildGeneration.get()) return;
                     treeView.setRoot(root);
                     if (root != null) root.setExpanded(true);
                 });
             } catch (Exception e) {
-                if (onError != null) Platform.runLater(onError);
+                if (onError != null) Platform.runLater(() -> {
+                    if (gen == rebuildGeneration.get()) onError.run();
+                });
             }
         });
     }
 
     public void clear() {
+        rebuildGeneration.incrementAndGet();   // i parsing in volo non devono ripopolare l'albero
         Platform.runLater(() -> treeView.setRoot(null));
     }
 

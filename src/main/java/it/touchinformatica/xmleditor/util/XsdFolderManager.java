@@ -1,20 +1,28 @@
 package it.touchinformatica.xmleditor.util;
 
+import javax.xml.XMLConstants;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.file.*;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Collection;
+import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.prefs.Preferences;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -23,12 +31,10 @@ import java.util.stream.Stream;
  * <p>La cartella viene persistita tramite Java Preferences API, quindi
  * sopravvive ai riavvii senza bisogno di file di configurazione esterni.</p>
  *
- * <p>Logica di ricerca dello schema per un dato file XML:</p>
- * <ol>
- *   <li>Cerca {@code <nomeFile>.xsd} nella cartella XSD (stesso nome del file XML)</li>
- *   <li>Se non trovato, restituisce l'elenco completo degli XSD disponibili
- *       così il chiamante può mostrare un selettore</li>
- * </ol>
+ * <p>La cartella viene scansionata in modo ricorsivo: gli schemi copiati da
+ * {@link #importSchemaTree(Path)} possono stare anche in sottocartelle, senza
+ * perdere la corrispondenza per nome file o per namespace. Quando nessuno
+ * schema corrisponde, il chiamante riceve l'elenco completo per il selettore.</p>
  */
 public class XsdFolderManager {
 
@@ -165,6 +171,178 @@ public class XsdFolderManager {
         return Optional.empty();
     }
 
+    // ──────────────────────────────────────────────
+    // IMPORTAZIONE SCHEMI NELLA CARTELLA
+    // ──────────────────────────────────────────────
+
+    /** Esito di {@link #importSchemaTree(Path)}. */
+    public record SchemaImportResult(Path mainSchema, int copiedFiles, List<String> warnings) {}
+
+    /**
+     * Copia uno XSD nella cartella configurata insieme a tutti gli schemi che
+     * raggiunge tramite {@code xs:import}, {@code xs:include} e
+     * {@code xs:redefine}, ricorsivamente.
+     *
+     * <p>La struttura relativa delle cartelle viene mantenuta a partire
+     * dall'antenato comune dei file: così gli {@code schemaLocation} relativi
+     * continuano a funzionare senza riscrivere gli XSD. La cartella viene
+     * indicizzata in modo ricorsivo, quindi gli schemi finiti in una
+     * sottocartella restano visibili al selettore e alla ricerca automatica.</p>
+     *
+     * @param source lo XSD scelto dall'utente
+     * @return il path dello schema principale nella cartella, il numero di file
+     *         copiati e gli avvisi (import remote, file mancanti, path non validi)
+     * @throws IOException se la copia non riesce
+     * @throws IllegalStateException se non è stata impostata una cartella XSD
+     */
+    public SchemaImportResult importSchemaTree(Path source) throws IOException {
+        if (!isConfigured()) throw new IllegalStateException(I18n.t("error.noXsdFolder"));
+
+        Path start = source.toAbsolutePath().normalize();
+        LinkedHashSet<Path> sources = new LinkedHashSet<>();
+        List<String> warnings = new ArrayList<>();
+        Deque<Path> queue = new ArrayDeque<>();
+        queue.add(start);
+
+        // Primo passaggio: scopre tutto l'albero degli schemi referenziati.
+        while (!queue.isEmpty()) {
+            Path current = queue.removeFirst();
+            if (!sources.add(current)) continue;   // visita anche i cicli di import
+            for (String location : schemaLocations(current)) {
+                Path imported = resolveLocation(current, location, warnings);
+                if (imported != null) queue.addLast(imported);
+            }
+        }
+
+        // Secondo passaggio: calcola le destinazioni, poi copia.
+        Path folder = xsdFolder.toAbsolutePath().normalize();
+        Path base = commonParent(sources);
+        Map<Path, Path> destinations = new LinkedHashMap<>();
+        for (Path current : sources) {
+            Path destination;
+            if (base != null) {
+                destination = folder.resolve(base.relativize(current)).normalize();
+            } else {
+                // Nessun antenato comune (unità diverse): tutto in radice con
+                // nomi univoci. I riferimenti relativi in questo caso non si
+                // possono conservare, quindi l'utente viene avvisato.
+                String name = current.getFileName().toString();
+                String parent = current.getParent() != null
+                    ? current.getParent().getFileName().toString() : "";
+                int n = 1;
+                destination = folder.resolve(parent + "_" + name).normalize();
+                while (destinations.containsValue(destination)
+                        || (Files.exists(destination) && !destination.equals(current))) {
+                    destination = folder.resolve(parent + "_" + (++n) + "_" + name).normalize();
+                }
+                warnings.add(I18n.t("xsd.import.flattened", name));
+            }
+            // Difesa contro i path traversali: niente deve uscire dalla cartella.
+            if (!destination.startsWith(folder)) {
+                warnings.add(I18n.t("xsd.import.skipped", current.getFileName().toString()));
+                continue;
+            }
+            destinations.put(current, destination);
+        }
+
+        int copied = 0;
+        for (Map.Entry<Path, Path> entry : destinations.entrySet()) {
+            Path from = entry.getKey();
+            Path to = entry.getValue();
+            if (from.equals(to)) continue;   // era già nella cartella XSD
+            Path parent = to.getParent();
+            if (parent != null) Files.createDirectories(parent);
+            Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING);
+            copied++;
+        }
+
+        Path main = destinations.getOrDefault(start, start);
+        return new SchemaImportResult(main, copied, List.copyOf(warnings));
+    }
+
+    /** schemaLocation di import/include/redefine di uno schema, vuota se illeggibile. */
+    private static List<String> schemaLocations(Path schema) {
+        List<String> locations = new ArrayList<>();
+        try (InputStream in = Files.newInputStream(schema)) {
+            XMLStreamReader reader = STAX.createXMLStreamReader(in);
+            while (reader.hasNext()) {
+                if (reader.next() == XMLStreamConstants.START_ELEMENT) {
+                    String local = reader.getLocalName();
+                    if ("import".equals(local) || "include".equals(local)
+                            || "redefine".equals(local)) {
+                        String location = reader.getAttributeValue(null, "schemaLocation");
+                        if (location == null) {
+                            location = reader.getAttributeValue(
+                                XMLConstants.W3C_XML_SCHEMA_NS_URI, "schemaLocation");
+                        }
+                        if (location != null && !location.isBlank()) locations.add(location.trim());
+                    }
+                }
+            }
+            reader.close();
+        } catch (IOException | XMLStreamException e) {
+            // Schema non leggibile: non ci sono import da copiare
+        }
+        return locations;
+    }
+
+    /** Risolve uno schemaLocation relativo al file che lo contiene. */
+    private static Path resolveLocation(Path current, String location, List<String> warnings) {
+        try {
+            // Uno schema remoto non si può copiare: resta al suo indirizzo.
+            var scheme = Pattern.compile("^([A-Za-z][A-Za-z0-9+.-]*):").matcher(location);
+            if (scheme.find()) {
+                String s = scheme.group(1).toLowerCase(Locale.ROOT);
+                // Su Windows "C:\..." è un path, non uno schema URL.
+                boolean driveLetter = s.length() == 1 && location.length() > 2
+                    && (location.charAt(2) == '\\' || location.charAt(2) == '/');
+                if (!driveLetter && !"file".equals(s)) {
+                    warnings.add(I18n.t("xsd.import.remote", location));
+                    return null;
+                }
+                if ("file".equals(s)) {
+                    return Path.of(URI.create(location)).toAbsolutePath().normalize();
+                }
+            }
+            String path = location;
+            int query = path.indexOf('?');
+            if (query >= 0) path = path.substring(0, query);
+            int fragment = path.indexOf('#');
+            if (fragment >= 0) path = path.substring(0, fragment);
+
+            Path resolved = Path.of(path);
+            if (!resolved.isAbsolute()) {
+                Path parent = current.toAbsolutePath().getParent();
+                resolved = parent != null ? parent.resolve(resolved) : resolved;
+            }
+            resolved = resolved.toAbsolutePath().normalize();
+            if (!Files.isRegularFile(resolved)) {
+                warnings.add(I18n.t("xsd.import.missing", location));
+                return null;
+            }
+            return resolved;
+        } catch (Exception e) {
+            warnings.add(I18n.t("xsd.import.invalid", location));
+            return null;
+        }
+    }
+
+    /** Antenato comune: relativizzando da qui si conservano i path relativi degli import. */
+    private static Path commonParent(Collection<Path> files) {
+        Iterator<Path> it = files.iterator();
+        if (!it.hasNext()) return null;
+        Path base = it.next().getParent();
+        while (base != null) {
+            boolean containsAll = true;
+            for (Path file : files) {
+                if (!file.startsWith(base)) { containsAll = false; break; }
+            }
+            if (containsAll) return base;
+            base = base.getParent();
+        }
+        return null;
+    }
+
     /**
      * Schemi della cartella con namespace ed elementi radice, in ordine di nome.
      *
@@ -230,11 +408,12 @@ public class XsdFolderManager {
         Path candidate = xsdFolder.resolve(baseName + ".xsd");
         if (Files.isRegularFile(candidate)) return Optional.of(candidate);
 
-        // Prova anche case-insensitive (utile su Linux)
-        try (Stream<Path> stream = Files.list(xsdFolder)) {
+        // Prova anche case-insensitive (utile su Linux), anche nelle sottocartelle
+        try (Stream<Path> stream = Files.walk(xsdFolder)) {
             return stream
-                .filter(p -> p.getFileName().toString().toLowerCase()
-                    .equals((baseName + ".xsd").toLowerCase()))
+                .filter(Files::isRegularFile)
+                .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT)
+                    .equals((baseName + ".xsd").toLowerCase(Locale.ROOT)))
                 .findFirst();
         } catch (IOException e) {
             return Optional.empty();
@@ -249,9 +428,11 @@ public class XsdFolderManager {
      */
     public List<Path> listAvailableSchemas() {
         if (xsdFolder == null || !Files.isDirectory(xsdFolder)) return List.of();
-        try (Stream<Path> stream = Files.list(xsdFolder)) {
+        // Ricorsivo: gli XSD importati possono finire in sottocartelle
+        try (Stream<Path> stream = Files.walk(xsdFolder)) {
             return stream
-                .filter(p -> p.getFileName().toString().toLowerCase().endsWith(".xsd"))
+                .filter(Files::isRegularFile)
+                .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xsd"))
                 .sorted()
                 .toList();
         } catch (IOException e) {

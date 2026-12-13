@@ -1,5 +1,6 @@
 package it.touchinformatica.xmleditor.service;
 
+import it.touchinformatica.xmleditor.util.SecureXmlParsing;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -65,9 +66,8 @@ public class XmlService {
     public String prettyPrint(String xmlText, Charset charset) throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
-        // DOCTYPE ammesso, ma il secure processing blocca entità esterne (XXE)
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", false);
-        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        // DOCTYPE interno ammesso, entità e DTD esterni bloccati (XXE)
+        SecureXmlParsing.harden(factory);
 
         DocumentBuilder builder = factory.newDocumentBuilder();
         // Senza handler il parser stampa l'errore su stderr prima ancora che

@@ -50,15 +50,18 @@ public class EditorPane extends StackPane {
 
     /** Imposta testo senza segnare come modificato, resetta undo history */
     public void setText(String text) {
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             suppressModified = true;
-            codeArea.clear();
-            codeArea.appendText(text != null ? text : "");
-            codeArea.moveTo(0);
-            codeArea.requestFollowCaret();
-            codeArea.getUndoManager().forgetHistory();
-            modified.set(false);
-            suppressModified = false;
+            try {
+                codeArea.clear();
+                codeArea.appendText(text != null ? text : "");
+                codeArea.moveTo(0);
+                codeArea.requestFollowCaret();
+                codeArea.getUndoManager().forgetHistory();
+                modified.set(false);
+            } finally {
+                suppressModified = false;
+            }
         });
     }
 
@@ -68,7 +71,7 @@ public class EditorPane extends StackPane {
      * Da usare per le trasformazioni (es. pretty print), non per il caricamento.
      */
     public void replaceText(String text) {
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             codeArea.replaceText(text != null ? text : "");
             codeArea.moveTo(0);
             codeArea.requestFollowCaret();
@@ -91,7 +94,7 @@ public class EditorPane extends StackPane {
     // ── Navigazione ────────────────────────────────
 
     public void goToLine(int line) {
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             int target = Math.max(0, line - 1);
             if (target < getLineCount()) {
                 codeArea.moveTo(target, 0);
@@ -108,7 +111,7 @@ public class EditorPane extends StackPane {
      * l'intero {@code <elemento attr="…">} invece di fermarsi a inizio riga.</p>
      */
     public void selectTagAt(int line, int column) {
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             int paragraph = Math.max(0, line - 1);
             if (paragraph >= getLineCount()) return;
 
@@ -153,6 +156,16 @@ public class EditorPane extends StackPane {
     }
 
     public CodeArea getCodeArea() { return codeArea; }
+
+    /**
+     * Evita di accodare un secondo giro di runLater quando il caller è già sul
+     * thread FX: in quel caso il testo deve essere visibile subito, non al frame
+     * successivo (un Ctrl+S immediato dopo l'apertura salverebbe il vecchio testo).
+     */
+    private static void runOnFx(Runnable action) {
+        if (Platform.isFxApplicationThread()) action.run();
+        else Platform.runLater(action);
+    }
 
     /** Libera il thread del syntax highlighting. Da chiamare alla chiusura del tab. */
     public void dispose() {

@@ -5,6 +5,7 @@ import it.touchinformatica.xmleditor.service.XmlService;
 import it.touchinformatica.xmleditor.util.I18n;
 import it.touchinformatica.xmleditor.util.LastPositionManager;
 import it.touchinformatica.xmleditor.util.RecentFilesManager;
+import it.touchinformatica.xmleditor.util.SecureXmlParsing;
 import it.touchinformatica.xmleditor.util.XsdFolderManager;
 import it.touchinformatica.xmleditor.view.*;
 import javafx.animation.PauseTransition;
@@ -25,8 +26,6 @@ import org.xml.sax.SAXException;
 import org.xml.sax.SAXParseException;
 import org.xml.sax.helpers.DefaultHandler;
 
-import javax.xml.XMLConstants;
-import javax.xml.parsers.SAXParserFactory;
 import java.io.*;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
@@ -57,6 +56,10 @@ public class MainController {
     private static final int MAX_LIVE_TREE_CHARS = 5_000_000;
 
     private final PauseTransition treeDebounce = new PauseTransition(Duration.millis(700));
+
+    private final Object saveLock = new Object();
+    /** Ultima versione del testo scritta: le scritture più vecchie non devono vincere. */
+    private volatile long saveVersion;
 
     private XmlDocument currentDoc;
     private Path        currentXsdPath;
@@ -138,6 +141,7 @@ public class MainController {
         editorPane.newDocument();
         treePane.clear();
         currentDoc = null;
+        currentXsdPath = null;   // uno schema caricato a mano vale solo per il documento precedente
         updateTabTitle.accept(I18n.t("doc.untitled"));
         logPane.log(I18n.t("log.newDocument"), "info");
         statusBar.setStatus(I18n.t("status.ready"));
@@ -149,7 +153,7 @@ public class MainController {
 
     /** Apre il file rilevandone l'encoding dal BOM o dalla dichiarazione XML. */
     public void openPath(Path path) {
-        openPath(path, null);
+        openPath(path, null, true);
     }
 
     /**
@@ -159,10 +163,22 @@ public class MainController {
      *                meglio aprirlo con gli accenti sbagliati che non aprirlo.
      */
     public void openPath(Path path, Charset charset) {
+        openPath(path, charset, true);
+    }
+
+    /** Solo per chi ha già chiesto all'utente se sostituire il documento corrente. */
+    public void openPathUnchecked(Path path) {
+        openPath(path, null, false);
+    }
+
+    private void openPath(Path path, Charset charset, boolean confirm) {
+        // Anche un chiamante esterno non può più sovrascrivere modifiche non salvate.
+        if (confirm && !confirmDiscardChanges()) return;
         if (currentDoc != null && currentDoc.getFilePath() != null) {
             lastPosMgr.savePosition(currentDoc.getFilePath(),
                 editorPane.getCodeArea().getCurrentParagraph() + 1);
         }
+        currentXsdPath = null;   // uno schema caricato a mano è legato al documento precedente
         statusBar.setStatus(I18n.t("log.loading", path.getFileName()));
         Thread.ofVirtual().start(() -> {
             try {
@@ -252,11 +268,13 @@ public class MainController {
     private boolean writeToDisk(Path path, boolean blocking) {
         String content  = restoreLineEndings(editorPane.getText(), editorPane.getLineEnding());
         Charset charset = editorPane.getCharset();
+        long version;
+        synchronized (saveLock) { version = ++saveVersion; }
 
         if (blocking) {
             try {
-                writeAtomically(path, content, charset);
-                onSaved(path, content);
+                synchronized (saveLock) { writeAtomically(path, content, charset); }
+                onSaved(path, content, version);
                 return true;
             } catch (IOException e) {
                 logPane.log(I18n.t("log.saveError", e.getMessage()), "error");
@@ -266,8 +284,13 @@ public class MainController {
 
         Thread.ofVirtual().start(() -> {
             try {
-                writeAtomically(path, content, charset);
-                Platform.runLater(() -> onSaved(path, content));
+                synchronized (saveLock) {
+                    // Due Ctrl+S ravvicinati con una modifica in mezzo: la
+                    // scrittura vecchia non deve sovrascrivere quella nuova.
+                    if (version != saveVersion) return;
+                    writeAtomically(path, content, charset);
+                }
+                Platform.runLater(() -> onSaved(path, content, version));
             } catch (IOException e) {
                 Platform.runLater(() -> logPane.log(I18n.t("log.saveError", e.getMessage()), "error"));
             }
@@ -276,7 +299,8 @@ public class MainController {
     }
 
     /** Aggiornamenti di stato e interfaccia dopo un salvataggio riuscito. */
-    private void onSaved(Path path, String content) {
+    private void onSaved(Path path, String content, long version) {
+        if (version != saveVersion) return;
         if (currentDoc == null) currentDoc = new XmlDocument(path, content);
         else { currentDoc.setFilePath(path); currentDoc.markSaved(); }
         editorPane.markSaved();
@@ -375,6 +399,8 @@ public class MainController {
     /**
      * Carica un singolo XSD manualmente (override puntuale rispetto alla cartella).
      * Il file selezionato ha priorità sulla cartella per la sessione corrente.
+     * Se una cartella XSD è configurata, lo schema e i suoi import vengono copiati
+     * nella cartella e la validazione usa la copia.
      */
     public void loadXsd() {
         FileChooser fc = new FileChooser();
@@ -383,9 +409,34 @@ public class MainController {
         xsdFolderMgr.getXsdFolder().ifPresent(f -> fc.setInitialDirectory(f.toFile()));
         File file = fc.showOpenDialog(owner());
         if (file == null) return;
-        currentXsdPath = file.toPath();
-        logPane.log(I18n.t("log.xsdLoaded", file.getName()), "ok");
-        statusBar.setStatus("XSD: " + file.getName());
+        installXsd(file.toPath());
+    }
+
+    /**
+     * Imposta lo schema attivo della sessione. Con una cartella configurata copia
+     * lo schema e, ricorsivamente, gli XSD che importa, mantenendone la struttura
+     * relativa; se la copia fallisce si usa comunque il file scelto.
+     */
+    private void installXsd(Path chosen) {
+        Path path = chosen.toAbsolutePath().normalize();
+        if (xsdFolderMgr.isConfigured()) {
+            try {
+                XsdFolderManager.SchemaImportResult result = xsdFolderMgr.importSchemaTree(path);
+                currentXsdPath = result.mainSchema();
+                logPane.log(I18n.t("log.xsdImported",
+                    result.mainSchema().getFileName(), result.copiedFiles()), "ok");
+                result.warnings().forEach(w ->
+                    logPane.log(I18n.t("log.xsdImportWarning", w), "warn"));
+                statusBar.setStatus("XSD: " + result.mainSchema().getFileName());
+                return;
+            } catch (Exception e) {
+                // Una cartella non scrivibile non deve impedire la validazione
+                logPane.log(I18n.t("log.xsdCopyFailed", e.getMessage()), "warn");
+            }
+        }
+        currentXsdPath = path;
+        logPane.log(I18n.t("log.xsdLoaded", path.getFileName()), "ok");
+        statusBar.setStatus("XSD: " + path.getFileName());
     }
 
     public void validate() {
@@ -498,10 +549,7 @@ public class MainController {
         class Stop extends SAXException {}
 
         try {
-            SAXParserFactory factory = SAXParserFactory.newInstance();
-            factory.setNamespaceAware(true);
-            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-            factory.newSAXParser().parse(new InputSource(new StringReader(xmlText)),
+            SecureXmlParsing.newSecureSAXParser().parse(new InputSource(new StringReader(xmlText)),
                 new DefaultHandler() {
                     @Override
                     public void startElement(String uri, String localName, String qName, Attributes atts)
@@ -592,7 +640,8 @@ public class MainController {
             }
             File chosen = fc.showOpenDialog(dialog.getDialogPane().getScene().getWindow());
             if (chosen != null) {
-                browsed[0] = chosen.toPath();
+                installXsd(chosen.toPath());   // copia nella cartella, se configurata
+                browsed[0] = currentXsdPath != null ? currentXsdPath : chosen.toPath();
                 dialog.setResult(browsed[0]);
                 dialog.close();
             }
@@ -712,9 +761,8 @@ public class MainController {
             statusBar.setStatus(I18n.t("menu.view.encoding") + ": " + enc);
             return;
         }
-        // confirmDiscardChanges() ora attende la fine della scrittura, quindi la
-        // rilettura non può più incrociare un salvataggio ancora in corso
-        if (!confirmDiscardChanges()) return;
+        // openPath() chiede conferma e, se l'utente sceglie di salvare, attende
+        // la fine della scrittura: la rilettura non incrocia un salvataggio in corso.
         try { openPath(currentDoc.getFilePath(), Charset.forName(enc)); }
         catch (Exception e) { logPane.log(I18n.t("log.invalidEncoding", enc), "error"); }
     }

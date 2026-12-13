@@ -11,6 +11,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -84,14 +85,20 @@ public class XmlSyntaxHighlighter {
             return t;
         });
         AtomicReference<ScheduledFuture<?>> pending = new AtomicReference<>();
+        AtomicLong generation = new AtomicLong();
 
         codeArea.textProperty().addListener((obs, oldText, newText) -> {
+            // Un task già partito non si ferma con cancel(false): il contatore
+            // impedisce comunque che risultati vecchi finiscano sul testo nuovo.
+            long gen = generation.incrementAndGet();
             ScheduledFuture<?> prev = pending.get();
             if (prev != null) prev.cancel(false);
             if (newText.length() > MAX_HIGHLIGHT_CHARS) return;
             pending.set(executor.schedule(() -> {
                 StyleSpans<Collection<String>> spans = computeHighlighting(newText);
                 Platform.runLater(() -> {
+                    if (gen != generation.get()) return;
+                    if (!codeArea.getText().equals(newText)) return;
                     if (codeArea.getLength() > 0) {
                         codeArea.setStyleSpans(0, spans);
                     }

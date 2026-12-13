@@ -191,4 +191,60 @@ class XsdFolderManagerTest {
         assertTrue(mgr.findSchemaFor(
             new XsdFolderManager.DocumentRoot("qualsiasi", "urn:x"), "a.xml", null).isEmpty());
     }
+
+    // ──────────────────────────────────────────────
+    // IMPORTAZIONE NELLA CARTELLA XSD
+    // ──────────────────────────────────────────────
+
+    @Test
+    @DisplayName("importa uno XSD e gli schemi che importa, conservando i path relativi")
+    void importsSchemaAndItsImports(@TempDir Path sourceDir, @TempDir Path targetDir)
+            throws Exception {
+        Path common = Files.createDirectories(sourceDir.resolve("common"));
+        Path sub = Files.createDirectories(sourceDir.resolve("sub"));
+        Files.writeString(common.resolve("types.xsd"), """
+            <?xml version="1.0"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:test:types">
+              <xs:simpleType name="Codice"><xs:restriction base="xs:string"/></xs:simpleType>
+            </xs:schema>
+            """);
+        Files.writeString(sub.resolve("main.xsd"), """
+            <?xml version="1.0"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test:types">
+              <xs:import schemaLocation="../common/types.xsd" namespace="urn:test:types"/>
+              <xs:element name="main" type="xs:string"/>
+            </xs:schema>
+            """);
+
+        XsdFolderManager mgr = withFolder(targetDir);
+        var result = mgr.importSchemaTree(sub.resolve("main.xsd"));
+
+        assertEquals("main.xsd", result.mainSchema().getFileName().toString());
+        assertEquals(2, result.copiedFiles());
+        assertTrue(result.warnings().isEmpty(), () -> "avvisi inattesi: " + result.warnings());
+        assertTrue(Files.isRegularFile(targetDir.resolve("sub/main.xsd")), "main.xsd non copiato");
+        assertTrue(Files.isRegularFile(targetDir.resolve("common/types.xsd")), "types.xsd non copiato");
+        assertEquals(2, mgr.listAvailableSchemas().size(), "l'elenco non vede le sottocartelle");
+        assertEquals("main.xsd", mgr.findMatchingSchema("main.xml").orElseThrow()
+            .getFileName().toString(), "ricerca per nome nelle sottocartelle");
+    }
+
+    @Test
+    @DisplayName("un import remoto non viene copiato e viene segnalato")
+    void skipsRemoteImports(@TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        Path main = sourceDir.resolve("main.xsd");
+        Files.writeString(main, """
+            <?xml version="1.0"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:import namespace="urn:x" schemaLocation="https://example.org/x.xsd"/>
+              <xs:element name="main" type="xs:string"/>
+            </xs:schema>
+            """);
+
+        var result = withFolder(targetDir).importSchemaTree(main);
+
+        assertEquals(1, result.copiedFiles());
+        assertEquals(1, result.warnings().size());
+        assertTrue(result.warnings().get(0).contains("https://example.org/x.xsd"));
+    }
 }

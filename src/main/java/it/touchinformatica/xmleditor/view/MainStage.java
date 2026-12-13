@@ -196,7 +196,9 @@ public class MainStage {
                 EditorSession s = newTab();
                 s.openPath(path);
             } else {
-                current.openPath(path);
+                // L'utente ha appena scelto "Sostituisci": non chiedere una
+                // seconda volta di confermare le modifiche.
+                current.getController().openPathUnchecked(path);
             }
         } else if (!isEmpty && !isModified) {
             // Tab occupato ma salvato → nuovo tab
