@@ -164,7 +164,8 @@ public class MainStage {
 
         for (int i = 0; i < paths.size(); i++) {
             if (i == 0) {
-                openPathIntelligent(paths.get(i));
+                // Se l'utente annulla il primo file non aprire a tradimento gli altri.
+                if (!openPathIntelligent(paths.get(i))) break;
             } else {
                 EditorSession s = newTab();
                 s.openPath(paths.get(i));
@@ -172,7 +173,8 @@ public class MainStage {
         }
     }
 
-    private void openPathIntelligent(Path path) {
+    /** @return false se l'utente ha annullato l'apertura */
+    private boolean openPathIntelligent(Path path) {
         EditorSession current = getOrCreateActiveSession();
 
         boolean isEmpty    = current.getEditorPane().getText().isBlank();
@@ -190,7 +192,7 @@ public class MainStage {
             alert.getButtonTypes().setAll(btnNuovo, btnSostituisci, btnAnnulla);
 
             Optional<ButtonType> result = alert.showAndWait();
-            if (result.isEmpty() || result.get() == btnAnnulla) return;
+            if (result.isEmpty() || result.get() == btnAnnulla) return false;
 
             if (result.get() == btnNuovo) {
                 EditorSession s = newTab();
@@ -205,9 +207,10 @@ public class MainStage {
             EditorSession s = newTab();
             s.openPath(path);
         } else {
-            // Tab vuoto → apri qui
-            current.openPath(path);
+            // Tab vuoto → apri qui (false se l'utente annulla la conferma modifiche)
+            return current.openPath(path);
         }
+        return true;
     }
 
     public void openPathFromRecent(Path path) {
@@ -505,7 +508,12 @@ public class MainStage {
             if (tab.getUserData() instanceof EditorSession s) s.applyLanguage();
         }
         Tab selected = tabPane.getSelectionModel().getSelectedItem();
-        if (selected != null) updateWindowTitle(selected.getText());
+        if (selected != null) {
+            updateWindowTitle(selected.getText());
+            // Ogni sessione ha aggiornato la status bar condivisa: l'ultima
+            // vince, quindi a fine giro va rinfrescata quella del tab attivo.
+            if (selected.getUserData() instanceof EditorSession s) s.getController().refreshStatus();
+        }
     }
 
     // ──────────────────────────────────────────────

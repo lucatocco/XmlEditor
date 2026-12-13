@@ -173,39 +173,61 @@ final class LenientXmlFormatter {
         }
     }
 
+    // Scrittura iterativa: un documento annidato migliaia di livelli non deve
+    // dipendere dalla dimensione dello stack Java.
+    private sealed interface Task permits Visit, Prefix, End {}
+
+    private record Visit(Node node, int depth, boolean verbatim) implements Task {}
+
+    private record Prefix(int depth) implements Task {}
+
+    private record End(Element element, int depth, boolean verbatim, boolean hasKept)
+            implements Task {}
+
     private static void write(Node node, int depth, StringBuilder out) {
-        if (node instanceof Leaf leaf) {
-            out.append(leaf.raw());
-            return;
-        }
-        Element element = (Element) node;
-        if (element.preserve || element.children.stream()
-                .anyMatch(c -> c instanceof Leaf leaf && leaf.isContent())) {
-            writeVerbatim(element, out);
-            return;
-        }
+        Deque<Task> stack = new ArrayDeque<>();
+        stack.push(new Visit(node, depth, false));
 
-        out.append(element.startTag);
-        List<Node> kept = element.children.stream()
-            .filter(c -> !(c instanceof Leaf leaf && leaf.isBlankText()))
-            .toList();
-        for (Node child : kept) {
-            out.append('\n').append(XmlService.INDENT_UNIT.repeat(depth + 1));
-            write(child, depth + 1, out);
-        }
-        if (element.endTag != null) {
-            if (!kept.isEmpty()) out.append('\n').append(XmlService.INDENT_UNIT.repeat(depth));
-            out.append(element.endTag);
-        }
-    }
+        while (!stack.isEmpty()) {
+            Task task = stack.pop();
+            if (task instanceof Prefix prefix) {
+                out.append('\n').append(XmlService.INDENT_UNIT.repeat(prefix.depth()));
+            } else if (task instanceof End end) {
+                Element element = end.element();
+                if (element.endTag != null) {
+                    if (!end.verbatim() && end.hasKept()) {
+                        out.append('\n').append(XmlService.INDENT_UNIT.repeat(end.depth()));
+                    }
+                    out.append(element.endTag);
+                }
+            } else if (task instanceof Visit visit) {
+                if (visit.node() instanceof Leaf leaf) {
+                    out.append(leaf.raw());
+                    continue;
+                }
+                Element element = (Element) visit.node();
+                boolean verbatim = visit.verbatim() || element.preserve
+                    || element.children.stream()
+                        .anyMatch(c -> c instanceof Leaf leaf && leaf.isContent());
 
-    private static void writeVerbatim(Element element, StringBuilder out) {
-        out.append(element.startTag);
-        for (Node child : element.children) {
-            if (child instanceof Leaf leaf) out.append(leaf.raw());
-            else writeVerbatim((Element) child, out);
+                out.append(element.startTag);
+                if (verbatim) {
+                    stack.push(new End(element, visit.depth(), true, false));
+                    for (int i = element.children.size() - 1; i >= 0; i--) {
+                        stack.push(new Visit(element.children.get(i), visit.depth(), true));
+                    }
+                } else {
+                    List<Node> kept = element.children.stream()
+                        .filter(c -> !(c instanceof Leaf leaf && leaf.isBlankText()))
+                        .toList();
+                    stack.push(new End(element, visit.depth(), false, !kept.isEmpty()));
+                    for (int i = kept.size() - 1; i >= 0; i--) {
+                        stack.push(new Visit(kept.get(i), visit.depth() + 1, false));
+                        stack.push(new Prefix(visit.depth() + 1));
+                    }
+                }
+            }
         }
-        if (element.endTag != null) out.append(element.endTag);
     }
 
     // ──────────────────────────────────────────────

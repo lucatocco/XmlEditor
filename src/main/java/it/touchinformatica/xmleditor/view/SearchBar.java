@@ -139,14 +139,17 @@ public class SearchBar extends HBox {
         stale = false;
         if (lastQuery == null || lastQuery.isBlank()) return;
 
-        // Locale.ROOT: in turco "I".toLowerCase() diventa "ı" e la ricerca
-        // cambierebbe comportamento in base alla lingua del sistema.
-        String text = editorPane.getText().toLowerCase(java.util.Locale.ROOT);
-        String q = lastQuery.toLowerCase(java.util.Locale.ROOT);
-        int idx = 0;
-        while ((idx = text.indexOf(q, idx)) != -1) {
-            occurrences.add(idx);
-            idx += q.length();
+        // Confronto sul testo originale: `toLowerCase()` di una copia può
+        // cambiare lunghezza (es. "İ" → "i̇") e spostare tutti gli offset.
+        String text = editorPane.getText();
+        String q = lastQuery;
+        for (int idx = 0; idx + q.length() <= text.length(); ) {
+            if (text.regionMatches(true, idx, q, 0, q.length())) {
+                occurrences.add(idx);
+                idx += q.length();
+            } else {
+                idx++;
+            }
         }
     }
 

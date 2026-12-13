@@ -261,6 +261,17 @@ public class XmlService {
         Schema schema;
         try {
             SchemaFactory schemaFactory = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+            // Solo import locali: un documento o uno schema non devono poter
+            // leggere file arbitrari (XXE) né scaricare schemi dalla rete.
+            schemaFactory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            schemaFactory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            schemaFactory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "file");
+            try {
+                schemaFactory.setProperty(SecureXmlParsing.JAXP_MAX_ELEMENT_DEPTH,
+                    SecureXmlParsing.MAX_ELEMENT_DEPTH);
+            } catch (SAXException ignored) {
+                // Provider senza questa proprietà: resta il default JDK.
+            }
             schemaFactory.setErrorHandler(new ErrorHandler() {
                 @Override
                 public void warning(SAXParseException e) {
@@ -293,6 +304,16 @@ public class XmlService {
         List<ValidationError> errors = new ArrayList<>();
         try {
             Validator validator = schema.newValidator();
+            // Stessa restrizione per il documento: niente DTD esterni, import
+            // solo da file locali (eventuali schemi associati dal documento).
+            validator.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            validator.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "file");
+            try {
+                validator.setProperty(SecureXmlParsing.JAXP_MAX_ELEMENT_DEPTH,
+                    SecureXmlParsing.MAX_ELEMENT_DEPTH);
+            } catch (SAXException ignored) {
+                // Provider senza questa proprietà: resta il default JDK.
+            }
             validator.setErrorHandler(new ErrorHandler() {
                 @Override
                 public void warning(SAXParseException e) {
@@ -318,9 +339,12 @@ public class XmlService {
             }
         }
 
-        return errors.isEmpty()
-            ? ValidationResult.ok()
-            : new ValidationResult(false, errors);
+        // I soli avvisi non rendono il documento non valido: restano nel
+        // risultato perché il chiamante possa mostrarli.
+        boolean invalid = errors.stream().anyMatch(e -> e.severity() != Severity.WARNING);
+        return invalid
+            ? new ValidationResult(false, errors)
+            : new ValidationResult(true, errors);
     }
 
     private static ValidationError documentProblem(SAXParseException e, Severity severity) {

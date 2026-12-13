@@ -118,8 +118,8 @@ public class EditorSession {
 
     public void saveCurrentPosition()    { controller.saveCurrentPosition(); }
 
-    /** Rilascia le risorse del tab (thread del syntax highlighting). */
-    public void dispose() { editorPane.dispose(); }
+    /** Rilascia le risorse del tab (thread del syntax highlighting, operazioni in volo). */
+    public void dispose() { controller.dispose(); editorPane.dispose(); }
 
     /** Ricarica i testi del tab dopo un cambio di lingua. */
     public void applyLanguage() {
@@ -129,5 +129,5 @@ public class EditorSession {
         controller.applyLanguage();
     }
 
-    public void openPath(Path path) { controller.openPath(path); }
+    public boolean openPath(Path path) { return controller.openPath(path); }
 }

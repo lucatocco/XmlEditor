@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -144,6 +145,50 @@ class XsdFolderManagerTest {
     }
 
     @Test
+    @DisplayName("tra più versioni dichiaranti la radice vince la più recente (10 dopo 9)")
+    void rootElementChoosesHighestVersion(@TempDir Path dir) throws Exception {
+        writeSchema(dir, "Pagamenti9.xsd", "urn:test:Pagamenti9", "Pagamenti");
+        writeSchema(dir, "Pagamenti10.xsd", "urn:test:Pagamenti10", "Pagamenti");
+
+        var root = new XsdFolderManager.DocumentRoot("Pagamenti", null);
+        var match = withFolder(dir).findSchemaFor(root, null, null);
+
+        assertEquals("Pagamenti10.xsd", match.orElseThrow().path().getFileName().toString());
+    }
+
+    @Test
+    @DisplayName("modificare uno schema senza rinominarlo invalida l'indice")
+    void indexDetectsContentChangeAtSamePath(@TempDir Path dir) throws Exception {
+        writeSchema(dir, "Buono.xsd", "urn:test:VecchioNamespace", "Buono");
+        XsdFolderManager mgr = withFolder(dir);
+        assertEquals("urn:test:VecchioNamespace", mgr.index().get(0).targetNamespace());
+
+        writeSchema(dir, "Buono.xsd", "urn:altro:NuovoNamespace", "Buono");
+        Files.setLastModifiedTime(dir.resolve("Buono.xsd"),
+            FileTime.fromMillis(System.currentTimeMillis() + 60_000));
+
+        assertEquals("urn:altro:NuovoNamespace", mgr.index().get(0).targetNamespace());
+    }
+
+    @Test
+    @DisplayName("una sottocartella illeggibile non fa esplodere l'elenco degli schemi")
+    void unreadableSubdirectoryIsSkipped(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("a.xsd"), "<x/>");
+        Path blocked = Files.createDirectories(dir.resolve("blocked"));
+        Files.writeString(blocked.resolve("b.xsd"), "<x/>");
+        blocked.toFile().setReadable(false, false);
+        blocked.toFile().setExecutable(false, false);
+        try {
+            var schemas = assertDoesNotThrow(() -> withFolder(dir).listAvailableSchemas());
+            assertTrue(schemas.stream().anyMatch(p -> p.getFileName().toString().equals("a.xsd")),
+                "a.xsd doveva restare elencato");
+        } finally {
+            blocked.toFile().setReadable(true, false);
+            blocked.toFile().setExecutable(true, false);
+        }
+    }
+
+    @Test
     @DisplayName("schemaLocation ha la precedenza sul namespace")
     void schemaLocationWins(@TempDir Path dir) throws Exception {
         writeSchema(dir, "Pagamenti.00.04.00.xsd", "urn:test:Pagamenti.00.04.00", "Pagamenti");
@@ -246,5 +291,52 @@ class XsdFolderManagerTest {
         assertEquals(1, result.copiedFiles());
         assertEquals(1, result.warnings().size());
         assertTrue(result.warnings().get(0).contains("https://example.org/x.xsd"));
+    }
+
+    @Test
+    @DisplayName("un import file: mancante è un avviso e non blocca il resto della copia")
+    void missingFileUriImportWarnsAndContinues(@TempDir Path sourceDir, @TempDir Path targetDir)
+            throws Exception {
+        String missingUri = sourceDir.resolve("assente.xsd").toUri().toString();
+        Path main = sourceDir.resolve("main.xsd");
+        Files.writeString(main, """
+            <?xml version="1.0"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:import namespace="urn:x" schemaLocation="%s"/>
+              <xs:element name="main" type="xs:string"/>
+            </xs:schema>
+            """.formatted(missingUri));
+
+        var result = withFolder(targetDir).importSchemaTree(main);
+
+        assertEquals(1, result.copiedFiles());
+        assertTrue(result.warnings().stream().anyMatch(w -> w.contains(missingUri)),
+            () -> "avviso sul file mancante atteso: " + result.warnings());
+    }
+
+    @Test
+    @DisplayName("se una destinazione è bloccata non viene copiato nulla (niente import a metà)")
+    void blockedDestinationLeavesNoPartialCopy(@TempDir Path sourceDir, @TempDir Path targetDir)
+            throws Exception {
+        Files.writeString(sourceDir.resolve("types.xsd"), """
+            <?xml version="1.0"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:test:types">
+              <xs:simpleType name="Codice"><xs:restriction base="xs:string"/></xs:simpleType>
+            </xs:schema>
+            """);
+        Path main = sourceDir.resolve("main.xsd");
+        Files.writeString(main, """
+            <?xml version="1.0"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test:types">
+              <xs:include schemaLocation="types.xsd"/>
+              <xs:element name="main" type="xs:string"/>
+            </xs:schema>
+            """);
+        Files.createDirectories(targetDir.resolve("types.xsd"));   // blocca la destinazione
+
+        assertThrows(java.io.IOException.class,
+            () -> withFolder(targetDir).importSchemaTree(main));
+        assertFalse(Files.isRegularFile(targetDir.resolve("main.xsd")),
+            "main.xsd non doveva essere copiato se l'import fallisce");
     }
 }

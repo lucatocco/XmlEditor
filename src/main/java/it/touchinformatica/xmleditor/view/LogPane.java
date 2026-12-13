@@ -12,6 +12,9 @@ import javafx.scene.layout.Priority;
  */
 public class LogPane extends VBox {
 
+    /** Oltre questa dimensione le righe più vecchie vengono scartate. */
+    private static final int MAX_LOG_CHARS = 200_000;
+
     private final Label title;
     private final TextArea area;
 
@@ -39,6 +42,11 @@ public class LogPane extends VBox {
         };
         Platform.runLater(() -> {
             area.appendText(prefix + msg + "\n");
+            while (area.getLength() > MAX_LOG_CHARS) {
+                int firstNewline = area.getText(0, Math.min(area.getLength(), MAX_LOG_CHARS))
+                    .indexOf('\n');
+                area.deleteText(0, firstNewline < 0 ? MAX_LOG_CHARS : firstNewline + 1);
+            }
             area.setScrollTop(Double.MAX_VALUE);
         });
     }

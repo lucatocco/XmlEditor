@@ -19,6 +19,17 @@ import javax.xml.parsers.SAXParserFactory;
  */
 public final class SecureXmlParsing {
 
+    /** Proprietà JAXP del limite di profondità degli elementi. */
+    public static final String JAXP_MAX_ELEMENT_DEPTH =
+        "http://www.oracle.com/xml/jaxp/properties/maxElementDepth";
+
+    /**
+     * Il default JDK con secure processing è 100: documenti validi annidati
+     * oltre vengono rifiutati come “malformati”. 1000 resta un tetto prudente
+     * per parser che lavorano su stack heap/array, non su ricorsione Java.
+     */
+    public static final int MAX_ELEMENT_DEPTH = 1000;
+
     private SecureXmlParsing() {}
 
     public static void harden(DocumentBuilderFactory factory) throws ParserConfigurationException {
@@ -29,6 +40,11 @@ public final class SecureXmlParsing {
         factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
         factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
         factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        try {
+            factory.setAttribute(JAXP_MAX_ELEMENT_DEPTH, MAX_ELEMENT_DEPTH);
+        } catch (IllegalArgumentException ignored) {
+            // Provider senza questa proprietà: resta il default JDK.
+        }
     }
 
     /**
@@ -46,6 +62,11 @@ public final class SecureXmlParsing {
         SAXParser parser = factory.newSAXParser();
         parser.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
         parser.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        try {
+            parser.setProperty(JAXP_MAX_ELEMENT_DEPTH, MAX_ELEMENT_DEPTH);
+        } catch (SAXException ignored) {
+            // Provider senza questa proprietà: resta il default JDK.
+        }
         return parser;
     }
 }

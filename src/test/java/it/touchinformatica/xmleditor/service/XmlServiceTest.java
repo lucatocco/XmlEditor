@@ -5,6 +5,12 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -96,6 +102,18 @@ class XmlServiceTest {
 
             assertTrue(result.contains("xmlns:ns=\"http://x\""), result);
             assertTrue(result.contains("<ns:a>1</ns:a>"), result);
+        }
+
+        @Test
+        @DisplayName("un annidamento oltre il default JDK (100) è accettato")
+        void acceptsNestingBeyondJdkDefaultLimit() throws Exception {
+            int depth = 200;
+            String xml = "<a>".repeat(depth) + "x" + "</a>".repeat(depth);
+
+            String result = assertDoesNotThrow(() -> service.prettyPrint(xml));
+
+            assertTrue(result.startsWith("<?xml"), result.substring(0, Math.min(40, result.length())));
+            assertTrue(result.contains("x"), "il contenuto è andato perso");
         }
 
         @Test
@@ -235,6 +253,17 @@ class XmlServiceTest {
                     () -> "contenuto alterato per:\n" + xml + "\n→\n" + once);
                 assertEquals(once, twice, () -> "una seconda passata cambia ancora:\n" + once);
             }
+        }
+
+        @Test
+        @DisplayName("un annidamento profondo non esaurisce lo stack del formatter")
+        void deepNestingDoesNotOverflow() throws Exception {
+            int depth = 2000;
+            String xml = "<a>".repeat(depth) + "x" + "</a>".repeat(depth);
+
+            var result = assertDoesNotThrow(() -> format(xml));
+
+            assertTrue(result.text().startsWith("<a>\n"), result.text().substring(0, 20));
         }
     }
 
@@ -485,6 +514,92 @@ class XmlServiceTest {
             assertEquals(1, result.errors().size(), () -> "errori: " + result.errors());
             assertTrue(result.errors().get(0).fatal());
             assertTrue(result.errors().get(0).line() > 0);
+        }
+
+        @Test
+        @DisplayName("un'entità esterna non viene risolta durante la validazione (XXE)")
+        void doesNotResolveExternalEntities(@TempDir Path dir) throws Exception {
+            Path secret = Files.writeString(dir.resolve("secret.txt"), "SECRET_VALUE");
+            Path xsd = dir.resolve("nota.xsd");
+            Files.writeString(xsd, """
+                <?xml version="1.0"?>
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="nota"><xs:complexType><xs:sequence>
+                    <xs:element name="testo"><xs:simpleType><xs:restriction base="xs:string">
+                      <xs:pattern value="[0-9]+"/>
+                    </xs:restriction></xs:simpleType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """);
+            String xml = "<!DOCTYPE nota [<!ENTITY xxe SYSTEM \"" + secret.toUri() + "\">]>"
+                + "<nota><testo>&xxe;</testo></nota>";
+
+            var result = service.validate(xml, xsd);
+
+            assertFalse(result.valid());
+            assertTrue(result.errors().stream()
+                    .noneMatch(e -> e.message() != null && e.message().contains("SECRET_VALUE")),
+                () -> "contenuto del file finito negli errori: " + result.errors());
+        }
+
+        @Test
+        @DisplayName("uno schema importato via http non viene scaricato")
+        void doesNotFetchRemoteSchemaImports(@TempDir Path dir) throws Exception {
+            StringBuilder request = new StringBuilder();
+            Path wrapper = dir.resolve("wrapper.xsd");
+
+            try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+                int port = server.getLocalPort();
+                Thread serverThread = new Thread(() -> {
+                    try (Socket socket = server.accept()) {
+                        BufferedReader reader = new BufferedReader(new InputStreamReader(
+                            socket.getInputStream(), StandardCharsets.ISO_8859_1));
+                        String line;
+                        while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                            request.append(line).append('\n');
+                        }
+                        byte[] body = """
+                            <?xml version="1.0"?>
+                            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                                       targetNamespace="urn:iso" elementFormDefault="qualified">
+                              <xs:complexType name="T"><xs:sequence>
+                                <xs:element name="MsgId" type="xs:string"/>
+                              </xs:sequence></xs:complexType>
+                            </xs:schema>
+                            """.getBytes(StandardCharsets.UTF_8);
+                        OutputStream out = socket.getOutputStream();
+                        out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: "
+                            + body.length + "\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.ISO_8859_1));
+                        out.write(body);
+                        out.flush();
+                    } catch (java.io.IOException ignored) {
+                        // Attesa interrotta quando nessun client è arrivato: è l'esito atteso.
+                    }
+                });
+                serverThread.setDaemon(true);
+                serverThread.start();
+
+                Files.writeString(wrapper, """
+                    <?xml version="1.0"?>
+                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:iso="urn:iso"
+                               targetNamespace="urn:wrap" elementFormDefault="qualified">
+                      <xs:import namespace="urn:iso" schemaLocation="http://127.0.0.1:%d/iso.xsd"/>
+                      <xs:element name="Wrap"><xs:complexType><xs:sequence>
+                        <xs:element name="Body" type="iso:T"/>
+                      </xs:sequence></xs:complexType></xs:element>
+                    </xs:schema>
+                    """.formatted(port));
+
+                var result = service.validate(
+                    "<Wrap xmlns=\"urn:wrap\" xmlns:iso=\"urn:iso\">"
+                        + "<Body><iso:MsgId>x</iso:MsgId></Body></Wrap>", wrapper);
+
+                assertTrue(result.schemaBroken(),
+                    () -> "l'import remoto non doveva essere risolto: " + result.errors());
+                serverThread.join(1000);
+                assertEquals("", request.toString(), "un import http è stato scaricato");
+            }
         }
     }
 }

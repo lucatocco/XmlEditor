@@ -152,7 +152,8 @@ matched against it, from the most reliable criterion to the weakest:
 3. **the schema whose `targetNamespace` is the namespace of the document's root
    element** — an exact match, version included
 4. **a schema declaring the document's root element** as a global element; if several
-   do, the last by name wins, which is the most recent version
+   do, the last in natural name order wins (`...10.xsd` after `...9.xsd`), which is
+   the most recent version
 5. a schema with the same base name as the XML file (`invoice.xml` → `invoice.xsd`)
 6. only if nothing matched, a dialog that shows the document's root element and
    namespace and lets you pick a schema from the folder **or load one from

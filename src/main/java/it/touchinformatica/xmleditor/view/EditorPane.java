@@ -26,6 +26,8 @@ public class EditorPane extends StackPane {
     private final StringProperty encoding     = new SimpleStringProperty("UTF-8");
     private final StringProperty lineEnding   = new SimpleStringProperty("LF");
     private boolean suppressModified = false;
+    /** Il file aperto aveva un BOM: resta fuori dal testo, torna al salvataggio. */
+    private boolean bom;
     private final Runnable stopHighlighting;
 
     public EditorPane() {
@@ -78,7 +80,7 @@ public class EditorPane extends StackPane {
         });
     }
 
-    public void newDocument() { setText(""); encoding.set("UTF-8"); lineEnding.set("LF"); }
+    public void newDocument() { setText(""); encoding.set("UTF-8"); lineEnding.set("LF"); bom = false; }
 
     // ── Operazioni Modifica ────────────────────────
 
@@ -154,6 +156,9 @@ public class EditorPane extends StackPane {
         try { return Charset.forName(encoding.get()); }
         catch (Exception e) { return StandardCharsets.UTF_8; }
     }
+
+    public boolean hasBom() { return bom; }
+    public void setBom(boolean bom) { this.bom = bom; }
 
     public CodeArea getCodeArea() { return codeArea; }
 

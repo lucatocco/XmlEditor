@@ -9,9 +9,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -44,12 +47,19 @@ public class XsdFolderManager {
     private static final XMLInputFactory STAX = createStaxFactory();
 
     private final Preferences prefs;
-    private Path xsdFolder;
+    /** Letta anche dai thread in background (auto-selezione e importazione). */
+    private volatile Path xsdFolder;
 
-    // Indice degli schemi, ricostruito solo quando la cartella cambia
+    // Indice degli schemi, ricostruito solo quando cartella o file cambiano
     private Path             indexedFolder;
-    private List<Path>       indexedFiles = List.of();
-    private List<SchemaInfo> cachedIndex  = List.of();
+    private List<FileStamp>  indexedStamps = List.of();
+    private List<SchemaInfo> cachedIndex   = List.of();
+
+    /** Impronta di uno schema: path, dimensione e mtime per invalidare la cache. */
+    private record FileStamp(Path path, long size, FileTime modified) {}
+
+    private static final Comparator<Path> NATURAL_PATH_ORDER =
+        Comparator.comparing(p -> p.toString(), XsdFolderManager::naturalCompare);
 
     private static XMLInputFactory createStaxFactory() {
         XMLInputFactory factory = XMLInputFactory.newInstance();
@@ -152,8 +162,8 @@ public class XsdFolderManager {
 
             // Nessun namespace o nessuno schema con quel namespace: si ripiega
             // sull'elemento radice. Se più schemi lo dichiarano (tipicamente più
-            // versioni dello stesso tracciato) si prende l'ultimo in ordine di
-            // nome, che è la versione più recente.
+            // versioni dello stesso tracciato) si prende l'ultimo in ordine
+            // naturale di nome (schema10 dopo schema9), cioè la più recente.
             List<SchemaInfo> byRoot = new ArrayList<>();
             for (SchemaInfo info : schemas) {
                 if (info.rootElements().contains(root.localName())) byRoot.add(info);
@@ -246,14 +256,39 @@ public class XsdFolderManager {
         }
 
         int copied = 0;
-        for (Map.Entry<Path, Path> entry : destinations.entrySet()) {
-            Path from = entry.getKey();
-            Path to = entry.getValue();
-            if (from.equals(to)) continue;   // era già nella cartella XSD
-            Path parent = to.getParent();
-            if (parent != null) Files.createDirectories(parent);
-            Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING);
-            copied++;
+        for (Path to : destinations.values()) {
+            if (Files.isDirectory(to)) {
+                throw new IOException("Destination is a directory: " + to);
+            }
+        }
+
+        // Copia in staging e sposta solo a copie riuscite: un import a metà
+        // non lascia la cartella con metà degli schemi nuovi e metà dei vecchi.
+        Path staging = Files.createTempDirectory(folder, ".xmleditor-import-");
+        try {
+            Map<Path, Path> staged = new LinkedHashMap<>();
+            for (Map.Entry<Path, Path> entry : destinations.entrySet()) {
+                Path from = entry.getKey();
+                Path to = entry.getValue();
+                if (from.equals(to)) continue;   // era già nella cartella XSD
+                Path stagedPath = staging.resolve(folder.relativize(to));
+                if (stagedPath.getParent() != null) Files.createDirectories(stagedPath.getParent());
+                Files.copy(from, stagedPath);
+                staged.put(to, stagedPath);
+            }
+            for (Map.Entry<Path, Path> entry : staged.entrySet()) {
+                Path to = entry.getKey();
+                if (to.getParent() != null) Files.createDirectories(to.getParent());
+                try {
+                    Files.move(entry.getValue(), to,
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(entry.getValue(), to, StandardCopyOption.REPLACE_EXISTING);
+                }
+                copied++;
+            }
+        } finally {
+            deleteRecursively(staging);
         }
 
         Path main = destinations.getOrDefault(start, start);
@@ -301,7 +336,12 @@ public class XsdFolderManager {
                     return null;
                 }
                 if ("file".equals(s)) {
-                    return Path.of(URI.create(location)).toAbsolutePath().normalize();
+                    Path resolved = Path.of(URI.create(location)).toAbsolutePath().normalize();
+                    if (!Files.isRegularFile(resolved)) {
+                        warnings.add(I18n.t("xsd.import.missing", location));
+                        return null;
+                    }
+                    return resolved;
                 }
             }
             String path = location;
@@ -343,6 +383,17 @@ public class XsdFolderManager {
         return null;
     }
 
+    private static void deleteRecursively(Path root) {
+        try (Stream<Path> stream = Files.walk(root)) {
+            stream.sorted(Comparator.reverseOrder())
+                .forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (IOException ignored) { }
+                });
+        } catch (IOException | RuntimeException ignored) {
+            // Pulizia best-effort della cartella temporanea di staging.
+        }
+    }
+
     /**
      * Schemi della cartella con namespace ed elementi radice, in ordine di nome.
      *
@@ -351,8 +402,9 @@ public class XsdFolderManager {
      */
     public synchronized List<SchemaInfo> index() {
         List<Path> schemas = listAvailableSchemas();
+        List<FileStamp> stamps = schemas.stream().map(XsdFolderManager::stamp).toList();
         if (indexedFolder != null && indexedFolder.equals(xsdFolder)
-            && indexedFiles.equals(schemas)) {
+            && indexedStamps.equals(stamps)) {
             return cachedIndex;
         }
 
@@ -361,9 +413,18 @@ public class XsdFolderManager {
             built.add(readSchemaInfo(schema));
         }
         indexedFolder = xsdFolder;
-        indexedFiles  = schemas;
+        indexedStamps = stamps;
         cachedIndex   = List.copyOf(built);
         return cachedIndex;
+    }
+
+    private static FileStamp stamp(Path path) {
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            return new FileStamp(path, attrs.size(), attrs.lastModifiedTime());
+        } catch (IOException e) {
+            return new FileStamp(path, -1L, null);
+        }
     }
 
     /**
@@ -394,7 +455,7 @@ public class XsdFolderManager {
             // Schema illeggibile: resta nell'indice senza informazioni, così può
             // comunque essere scelto a mano dal selettore
         }
-        return new SchemaInfo(schema, namespace, roots);
+        return new SchemaInfo(schema, namespace, Set.copyOf(roots));
     }
 
     /**
@@ -409,15 +470,10 @@ public class XsdFolderManager {
         if (Files.isRegularFile(candidate)) return Optional.of(candidate);
 
         // Prova anche case-insensitive (utile su Linux), anche nelle sottocartelle
-        try (Stream<Path> stream = Files.walk(xsdFolder)) {
-            return stream
-                .filter(Files::isRegularFile)
-                .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT)
-                    .equals((baseName + ".xsd").toLowerCase(Locale.ROOT)))
-                .findFirst();
-        } catch (IOException e) {
-            return Optional.empty();
-        }
+        return walkRegularFiles().stream()
+            .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT)
+                .equals((baseName + ".xsd").toLowerCase(Locale.ROOT)))
+            .findFirst();
     }
 
     /**
@@ -427,17 +483,86 @@ public class XsdFolderManager {
      *         o non contiene XSD
      */
     public List<Path> listAvailableSchemas() {
-        if (xsdFolder == null || !Files.isDirectory(xsdFolder)) return List.of();
         // Ricorsivo: gli XSD importati possono finire in sottocartelle
-        try (Stream<Path> stream = Files.walk(xsdFolder)) {
-            return stream
-                .filter(Files::isRegularFile)
-                .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xsd"))
-                .sorted()
-                .toList();
+        return walkRegularFiles().stream()
+            .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xsd"))
+            .sorted(NATURAL_PATH_ORDER)
+            .toList();
+    }
+
+    /**
+     * Tutti i file regolari sotto la cartella configurata.
+     *
+     * <p>Usa `walkFileTree` invece di `Files.walk`: una sottocartella illeggibile
+     * viene saltata (`visitFileFailed`) invece di far propagare
+     * `UncheckedIOException` a chi sta semplicemente elencando gli schemi.</p>
+     */
+    private List<Path> walkRegularFiles() {
+        if (xsdFolder == null || !Files.isDirectory(xsdFolder)) return List.of();
+        List<Path> files = new ArrayList<>();
+        try {
+            Files.walkFileTree(xsdFolder, Set.of(), Integer.MAX_VALUE, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    // Cartelle di staging di un'importazione in corso: non sono schemi.
+                    if (!dir.equals(xsdFolder)
+                            && dir.getFileName() != null
+                            && dir.getFileName().toString().startsWith(".xmleditor-import-")) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (attrs.isRegularFile()) files.add(file);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         } catch (IOException e) {
-            return List.of();
+            return files;
         }
+        return files;
+    }
+
+    /** Confronto “naturale”: `schema9` prima di `schema10`, come ci si aspetta dalle versioni. */
+    static int naturalCompare(String a, String b) {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            char ca = a.charAt(i);
+            char cb = b.charAt(j);
+            if (Character.isDigit(ca) && Character.isDigit(cb)) {
+                int startI = i;
+                while (i < a.length() && Character.isDigit(a.charAt(i))) i++;
+                int startJ = j;
+                while (j < b.length() && Character.isDigit(b.charAt(j))) j++;
+                String na = stripLeadingZeros(a.substring(startI, i));
+                String nb = stripLeadingZeros(b.substring(startJ, j));
+                int cmp = Integer.compare(na.length(), nb.length());
+                if (cmp != 0) return cmp;
+                cmp = na.compareTo(nb);
+                if (cmp != 0) return cmp;
+            } else {
+                int cmp = Character.compare(ca, cb);
+                if (cmp != 0) return cmp;
+                i++;
+                j++;
+            }
+        }
+        int cmp = Integer.compare(a.length() - i, b.length() - j);
+        return cmp != 0 ? cmp : a.compareTo(b);
+    }
+
+    private static String stripLeadingZeros(String digits) {
+        int i = 0;
+        while (i < digits.length() - 1 && digits.charAt(i) == '0') i++;
+        return digits.substring(i);
     }
 
     /**
