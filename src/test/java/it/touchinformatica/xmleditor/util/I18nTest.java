@@ -28,31 +28,43 @@ class I18nTest {
         I18n.setLanguage(originale);
     }
 
+    private ResourceBundle bundleOf(Locale locale) {
+        return ResourceBundle.getBundle(BUNDLE, locale,
+            ResourceBundle.Control.getNoFallbackControl(ResourceBundle.Control.FORMAT_PROPERTIES));
+    }
+
     private Set<String> keysOf(Locale locale) {
-        return new TreeSet<>(ResourceBundle.getBundle(BUNDLE, locale,
-            ResourceBundle.Control.getNoFallbackControl(ResourceBundle.Control.FORMAT_PROPERTIES))
-            .keySet());
+        return new TreeSet<>(bundleOf(locale).keySet());
+    }
+
+    private List<Locale> availableLocales() {
+        return I18n.AVAILABLE.stream().map(l -> Locale.of(l.code())).toList();
     }
 
     @Test
-    @DisplayName("italiano e inglese hanno esattamente le stesse chiavi")
+    @DisplayName("ogni lingua disponibile ha esattamente le stesse chiavi dell'inglese")
     void languagesHaveSameKeys() {
         Set<String> en = keysOf(Locale.ENGLISH);
-        Set<String> it = keysOf(Locale.ITALIAN);
 
-        Set<String> mancantiInItaliano = new TreeSet<>(en); mancantiInItaliano.removeAll(it);
-        Set<String> mancantiInInglese  = new TreeSet<>(it); mancantiInInglese.removeAll(en);
+        for (Locale locale : availableLocales()) {
+            if (locale.equals(Locale.ENGLISH)) continue;
+            Set<String> keys = keysOf(locale);
 
-        assertTrue(mancantiInItaliano.isEmpty(), "chiavi senza traduzione italiana: " + mancantiInItaliano);
-        assertTrue(mancantiInInglese.isEmpty(),  "chiavi presenti solo in italiano: " + mancantiInInglese);
+            Set<String> mancanti = new TreeSet<>(en); mancanti.removeAll(keys);
+            Set<String> extra = new TreeSet<>(keys); extra.removeAll(en);
+
+            assertTrue(mancanti.isEmpty(),
+                "chiavi senza traduzione in " + locale + ": " + mancanti);
+            assertTrue(extra.isEmpty(),
+                "chiavi presenti solo in " + locale + ": " + extra);
+        }
     }
 
     @Test
-    @DisplayName("nessun testo è rimasto vuoto")
+    @DisplayName("nessun testo è rimasto vuoto in nessuna lingua")
     void noEmptyTranslations() {
-        for (Locale locale : List.of(Locale.ENGLISH, Locale.ITALIAN)) {
-            ResourceBundle b = ResourceBundle.getBundle(BUNDLE, locale,
-                ResourceBundle.Control.getNoFallbackControl(ResourceBundle.Control.FORMAT_PROPERTIES));
+        for (Locale locale : availableLocales()) {
+            ResourceBundle b = bundleOf(locale);
             for (String key : b.keySet()) {
                 assertFalse(b.getString(key).isBlank(),
                     "testo vuoto per " + key + " in " + locale);
@@ -61,16 +73,17 @@ class I18nTest {
     }
 
     @Test
-    @DisplayName("i segnaposto {0} coincidono tra le due lingue")
+    @DisplayName("i segnaposto {0} coincidono in ogni lingua")
     void placeholdersMatch() {
-        ResourceBundle en = ResourceBundle.getBundle(BUNDLE, Locale.ENGLISH,
-            ResourceBundle.Control.getNoFallbackControl(ResourceBundle.Control.FORMAT_PROPERTIES));
-        ResourceBundle it = ResourceBundle.getBundle(BUNDLE, Locale.ITALIAN,
-            ResourceBundle.Control.getNoFallbackControl(ResourceBundle.Control.FORMAT_PROPERTIES));
+        ResourceBundle en = bundleOf(Locale.ENGLISH);
 
-        for (String key : en.keySet()) {
-            assertEquals(placeholders(en.getString(key)), placeholders(it.getString(key)),
-                "segnaposto diversi per la chiave " + key);
+        for (Locale locale : availableLocales()) {
+            if (locale.equals(Locale.ENGLISH)) continue;
+            ResourceBundle other = bundleOf(locale);
+            for (String key : en.keySet()) {
+                assertEquals(placeholders(en.getString(key)), placeholders(other.getString(key)),
+                    "segnaposto diversi per la chiave " + key + " in " + locale);
+            }
         }
     }
 
@@ -93,11 +106,27 @@ class I18nTest {
     }
 
     @Test
+    @DisplayName("ogni lingua dichiarata in AVAILABLE si può selezionare e traduce")
+    void everyAvailableLanguageIsSelectable() {
+        I18n.setLanguage("en");
+        String english = I18n.t("menu.file.open");
+
+        for (I18n.Language lang : I18n.AVAILABLE) {
+            if (lang.code().equals("en")) continue;
+            assertTrue(I18n.setLanguage(lang.code()), "lingua non selezionabile: " + lang.code());
+            String text = I18n.t("menu.file.open");
+            assertNotEquals(english, text, "testo inglese rimasto in " + lang.code());
+            assertNotEquals("menu.file.open", text, "chiave grezza in " + lang.code());
+            I18n.setLanguage("en");
+        }
+    }
+
+    @Test
     @DisplayName("una lingua sconosciuta viene ignorata")
     void ignoresUnknownLanguage() {
         I18n.setLanguage("en");
 
-        assertFalse(I18n.setLanguage("de"));
+        assertFalse(I18n.setLanguage("xx"));
         assertEquals("en", I18n.getLanguage());
     }
 

@@ -15,8 +15,9 @@ import java.util.prefs.Preferences;
  * supportate, altrimenti dall'inglese.</p>
  *
  * <p>I testi stanno in {@code i18n/messages.properties} (inglese, lingua di base)
- * e {@code i18n/messages_it.properties}. Da Java 9 i file .properties dei
- * ResourceBundle sono letti in UTF-8, quindi gli accenti si scrivono direttamente.</p>
+ * e nei cataloghi {@code messages_<codice>.properties} delle altre lingue in
+ * {@link #AVAILABLE}. Da Java 9 i file .properties dei ResourceBundle sono
+ * letti in UTF-8, quindi gli accenti si scrivono direttamente.</p>
  */
 public final class I18n {
 
@@ -25,7 +26,11 @@ public final class I18n {
 
     public static final List<Language> AVAILABLE = List.of(
         new Language("en", "English"),
-        new Language("it", "Italiano")
+        new Language("it", "Italiano"),
+        new Language("es", "Español"),
+        new Language("fr", "Français"),
+        new Language("de", "Deutsch"),
+        new Language("pt", "Português")
     );
 
     private static final String BUNDLE   = "it.touchinformatica.xmleditor.i18n.messages";

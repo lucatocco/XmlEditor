@@ -10,7 +10,7 @@ of every error, and formats XML even when it is broken.
 <p align="center">
   <a href="https://github.com/lucatocco/XmlEditor/releases/latest"><img src="https://img.shields.io/github/v/release/lucatocco/XmlEditor?label=download" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Windows | Linux">
-  <img src="https://img.shields.io/badge/language-English%20%7C%20Italiano-blue" alt="English | Italiano">
+  <img src="https://img.shields.io/badge/language-English%20%7C%20Italiano%20%7C%20Espa%C3%B1ol%20%7C%20Fran%C3%A7ais%20%7C%20Deutsch%20%7C%20Portugu%C3%AAs-blue" alt="English | Italiano | Español | Français | Deutsch | Português">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
@@ -109,8 +109,9 @@ Each tab is an independent session with its own editor, tree, log and document s
 
 ### Settings
 - **Language** — Settings → Language switches the whole interface between
-  **English** and **Italiano** immediately, without restarting. The choice is
-  remembered; on first run the application follows your system language.
+  **English**, **Italiano**, **Español**, **Français**, **Deutsch** and
+  **Português** immediately, without restarting. The choice is remembered; on
+  first run the application follows your system language.
 - **Updates** — at startup the application asks GitHub whether a newer release
   exists and, if so, shows its release notes with a button that opens the download
   page. It checks at most once a day, says nothing when there is nothing to say,
@@ -223,7 +224,7 @@ XmlEditor/
     │       ├── service/XmlService.java          ← pretty print + XSD validation (JDK only)
     │       ├── util/
     │       │   ├── AppInfo.java                 ← reads name and version at runtime
-    │       │   ├── I18n.java                    ← interface texts, English/Italian
+    │       │   ├── I18n.java                    ← interface texts, six languages
     │       │   ├── XmlSyntaxHighlighter.java
     │       │   ├── RecentFilesManager.java
     │       │   ├── LastPositionManager.java
@@ -242,7 +243,11 @@ XmlEditor/
         ├── app.properties                       ← filtered by Maven, carries the version
         ├── i18n/
         │   ├── messages.properties              ← English (base language)
-        │   └── messages_it.properties           ← Italian
+        │   ├── messages_it.properties           ← Italian
+        │   ├── messages_es.properties           ← Spanish
+        │   ├── messages_fr.properties           ← French
+        │   ├── messages_de.properties           ← German
+        │   └── messages_pt.properties           ← Portuguese
         └── css/editor.css
 ```
 
