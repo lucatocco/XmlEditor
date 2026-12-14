@@ -137,6 +137,57 @@ public class XmlService {
         }
     }
 
+    /**
+     * Comprime il documento su una riga rimuovendo i nodi di solo spazio tra
+     * gli elementi, senza toccare contenuto misto, CDATA e `xml:space="preserve"`.
+     */
+    public String minify(String xmlText, Charset charset) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        SecureXmlParsing.harden(factory);
+
+        DocumentBuilder builder = factory.newDocumentBuilder();
+        builder.setErrorHandler(new org.xml.sax.ErrorHandler() {
+            @Override public void warning(SAXParseException e) { }
+            @Override public void error(SAXParseException e) throws SAXException { throw e; }
+            @Override public void fatalError(SAXParseException e) throws SAXException { throw e; }
+        });
+        Document doc = builder.parse(new InputSource(new StringReader(xmlText)));
+        doc.normalize();
+        removeBlankText(doc.getDocumentElement());
+
+        TransformerFactory tf = TransformerFactory.newInstance();
+        Transformer transformer = tf.newTransformer();
+        transformer.setOutputProperty(OutputKeys.ENCODING, charset.name());
+        transformer.setOutputProperty(OutputKeys.INDENT, "no");
+        transformer.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes");
+
+        StringWriter sw = new StringWriter();
+        transformer.transform(new DOMSource(doc), new StreamResult(sw));
+        return xmlDeclaration(doc, charset) + sw.toString().strip();
+    }
+
+    private static void removeBlankText(Node element) {
+        if (element == null || element.getNodeType() != Node.ELEMENT_NODE) return;
+        if ("preserve".equals(((Element) element).getAttribute("xml:space"))) return;
+
+        List<Node> children = new ArrayList<>();
+        NodeList nodeList = element.getChildNodes();
+        for (int i = 0; i < nodeList.getLength(); i++) children.add(nodeList.item(i));
+        for (Node child : children) {
+            if (child.getNodeType() == Node.TEXT_NODE && !child.getTextContent().isBlank()) {
+                return;   // contenuto misto: intatto
+            }
+        }
+        for (Node child : children) {
+            if (child.getNodeType() == Node.TEXT_NODE && child.getTextContent().isBlank()) {
+                element.removeChild(child);
+            } else if (child.getNodeType() == Node.ELEMENT_NODE) {
+                removeBlankText(child);
+            }
+        }
+    }
+
     /** Prologo coerente con l'encoding con cui il file verrà effettivamente scritto. */
     private static String xmlDeclaration(Document doc, Charset charset) {
         String version = doc.getXmlVersion() != null ? doc.getXmlVersion() : "1.0";

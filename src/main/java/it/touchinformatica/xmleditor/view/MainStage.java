@@ -1,7 +1,9 @@
 package it.touchinformatica.xmleditor.view;
 
+import it.touchinformatica.xmleditor.controller.MainController;
 import it.touchinformatica.xmleditor.service.XmlService;
 import it.touchinformatica.xmleditor.util.AppInfo;
+import it.touchinformatica.xmleditor.util.SessionManager;
 import it.touchinformatica.xmleditor.util.I18n;
 import it.touchinformatica.xmleditor.util.UpdateChecker;
 import it.touchinformatica.xmleditor.util.RecentFilesManager;
@@ -24,8 +26,10 @@ import javafx.stage.Stage;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.prefs.Preferences;
 
 /**
  * MainStage — finestra principale con TabPane.
@@ -41,9 +45,16 @@ public class MainStage {
     private final StatusBar        statusBar;
     private final javafx.application.HostServices hostServices;
 
+    private static final Preferences PREFS = Preferences.userNodeForPackage(MainStage.class);
+    private static final String PREF_DARK_THEME = "dark_theme";
+    private static final String BASE_CSS = "/it/touchinformatica/xmleditor/css/editor.css";
+    private static final String DARK_CSS = "/it/touchinformatica/xmleditor/css/editor-dark.css";
+
     private Menu menuRecenti;
     private CheckMenuItem miWrap;   // stato globale, va riallineato al tab attivo
     private BorderPane root;        // serve per rifare menu e toolbar al cambio lingua
+    private boolean darkTheme = PREFS.getBoolean(PREF_DARK_THEME, false);
+    private boolean sessionRestoring;
 
     public MainStage(Stage stage) {
         this(stage, List.of(), null);
@@ -84,19 +95,27 @@ public class MainStage {
                 }
             }
             if (tabPane.getTabs().isEmpty()) Platform.runLater(this::newTab);
+            saveSessionPaths();
         });
 
         buildScene();
         setupAccelerators();
 
-        if (initialFiles.isEmpty()) {
+        List<Path> toOpen = initialFiles;
+        if (toOpen.isEmpty()) {
+            toOpen = SessionManager.load();
+            sessionRestoring = !toOpen.isEmpty();
+        }
+        if (toOpen.isEmpty()) {
             newTab();
         } else {
-            for (Path p : initialFiles) {
+            for (Path p : toOpen) {
                 EditorSession s = newTab();
                 s.openPath(p);
             }
         }
+        sessionRestoring = false;
+        saveSessionPaths();
     }
 
     // ──────────────────────────────────────────────
@@ -106,7 +125,8 @@ public class MainStage {
     /** Crea un nuovo tab vuoto e lo seleziona */
     public EditorSession newTab() {
         EditorSession session = new EditorSession(
-            xmlService, recentMgr, xsdFolderMgr, this::refreshRecentMenu, statusBar
+            xmlService, recentMgr, xsdFolderMgr, this::onFilesChanged, statusBar,
+            this::openTextInNewTab, this::openFileAtLineInNewTab
         );
         tabPane.getTabs().add(session.getTab());
         tabPane.getSelectionModel().select(session.getTab());
@@ -123,6 +143,62 @@ public class MainStage {
 
         updateWindowTitle(session.getTab().getText());
         return session;
+    }
+
+    private void onFilesChanged(List<Path> recents) {
+        refreshRecentMenu(recents);
+        saveSessionPaths();
+    }
+
+    private void saveSessionPaths() {
+        if (sessionRestoring) return;
+        List<Path> open = new ArrayList<>();
+        for (Tab tab : tabPane.getTabs()) {
+            if (tab.getUserData() instanceof EditorSession s && s.getCurrentPath() != null) {
+                open.add(s.getCurrentPath());
+            }
+        }
+        SessionManager.save(open);
+    }
+
+    /** Apre un testo generato (esempi, conversioni) in una nuova scheda. */
+    public void openTextInNewTab(String text) {
+        EditorSession s = newTab();
+        s.getEditorPane().setText(text);
+    }
+
+    public void openFileAtLineInNewTab(Path path, Integer line) {
+        EditorSession s = newTab();
+        s.openPathAtLine(path, line == null ? 0 : line);
+    }
+
+    private void applyZoom(double delta) {
+        double target = EditorPane.getSharedFontSize() + delta;
+        for (Tab tab : tabPane.getTabs()) {
+            if (tab.getUserData() instanceof EditorSession s) {
+                s.getEditorPane().setFontSize(target, true);
+            }
+        }
+    }
+
+    private void resetZoom() {
+        for (Tab tab : tabPane.getTabs()) {
+            if (tab.getUserData() instanceof EditorSession s) {
+                s.getEditorPane().setFontSize(13.0, true);
+            }
+        }
+    }
+
+    private void setDarkTheme(boolean enabled) {
+        darkTheme = enabled;
+        PREFS.putBoolean(PREF_DARK_THEME, enabled);
+        var sheets = stage.getScene().getStylesheets();
+        String darkUrl = getClass().getResource(DARK_CSS).toExternalForm();
+        if (enabled) {
+            if (!sheets.contains(darkUrl)) sheets.add(darkUrl);
+        } else {
+            sheets.remove(darkUrl);
+        }
     }
 
     /** Ritorna la sessione del tab attivo, o null se non c'è nessun tab */
@@ -257,9 +333,8 @@ public class MainStage {
         root.setBottom(statusBar);
 
         Scene scene = new Scene(root, 1400, 900);
-        scene.getStylesheets().add(
-            getClass().getResource("/it/touchinformatica/xmleditor/css/editor.css").toExternalForm()
-        );
+        scene.getStylesheets().add(getClass().getResource(BASE_CSS).toExternalForm());
+        if (darkTheme) scene.getStylesheets().add(getClass().getResource(DARK_CSS).toExternalForm());
 
         setupDragAndDrop(scene, root);
 
@@ -347,13 +422,15 @@ public class MainStage {
         MenuItem miSelTutto = menuItem(I18n.t("menu.edit.selectAll"), "Ctrl+A",           () -> withActive(s -> s.getEditorPane().selectAll()));
         MenuItem miVaiRiga  = menuItem(I18n.t("menu.edit.goToLine"), "Ctrl+G",           () -> withActive(s -> s.getController().showGoToLine()));
         MenuItem miCerca    = menuItem(I18n.t("menu.edit.find"), "Ctrl+F",           () -> withActive(s -> s.getController().toggleSearch()));
+        MenuItem miSostituisci = menuItem(I18n.t("menu.edit.replace"), "Ctrl+H",      () -> withActive(s -> s.getController().toggleReplace()));
+        MenuItem miMatchTag = menuItem(I18n.t("menu.edit.matchingTag"), "Ctrl+Shift+M", () -> withActive(s -> s.getController().selectMatchingTag()));
 
         Menu menuModifica = new Menu(I18n.t("menu.edit"));
         menuModifica.getItems().addAll(
             miUndo, miRedo, new SeparatorMenuItem(),
             miTaglia, miCopia, miIncolla, new SeparatorMenuItem(),
             miSelTutto, new SeparatorMenuItem(),
-            miCerca, miVaiRiga
+            miCerca, miSostituisci, miVaiRiga, miMatchTag
         );
 
         // ── Visualizza ──
@@ -364,6 +441,16 @@ public class MainStage {
         if (activeForWrap != null) miWrap.setSelected(activeForWrap.getEditorPane().isWordWrap());
         miWrap.setOnAction(e -> withActive(s -> s.getEditorPane().setWordWrap(miWrap.isSelected())));
 
+        CheckMenuItem miLive = new CheckMenuItem(I18n.t("menu.view.liveValidation"));
+        miLive.setSelected(MainController.isLiveValidationEnabled());
+        miLive.setOnAction(e -> {
+            MainController.setLiveValidationEnabled(miLive.isSelected());
+            if (miLive.isSelected()) withActive(s -> s.getController().runLiveValidation());
+        });
+        MenuItem miZoomIn = menuItem(I18n.t("menu.view.zoomIn"), "Ctrl+PLUS", () -> applyZoom(1.0));
+        MenuItem miZoomOut = menuItem(I18n.t("menu.view.zoomOut"), "Ctrl+MINUS", () -> applyZoom(-1.0));
+        MenuItem miZoomReset = menuItem(I18n.t("menu.view.zoomReset"), "Ctrl+0", this::resetZoom);
+
         Menu menuEncoding = new Menu(I18n.t("menu.view.encoding"));
         for (String enc : List.of("UTF-8", "ISO-8859-1", "UTF-16", "Windows-1252")) {
             MenuItem mi = new MenuItem(enc);
@@ -372,22 +459,42 @@ public class MainStage {
         }
 
         Menu menuVisualizza = new Menu(I18n.t("menu.view"));
-        menuVisualizza.getItems().addAll(miTabPrev, miTabNext, new SeparatorMenuItem(), miWrap, new SeparatorMenuItem(), menuEncoding);
+        menuVisualizza.getItems().addAll(miTabPrev, miTabNext, new SeparatorMenuItem(),
+            miWrap, miLive, new SeparatorMenuItem(), miZoomIn, miZoomOut, miZoomReset,
+            new SeparatorMenuItem(), menuEncoding);
 
         // ── XML ──
         MenuItem miPretty     = menuItem(I18n.t("menu.xml.prettyPrint"), "Ctrl+P",  () -> withActive(s -> s.getController().prettyPrint()));
+        MenuItem miMinify     = menuItem(I18n.t("menu.xml.minify"), "Ctrl+Shift+P", () -> withActive(s -> s.getController().minify()));
         MenuItem miXsdFolder  = menuItem(I18n.t("menu.xml.setXsdFolder"), null, () -> withActive(s -> s.getController().setXsdFolder()));
         MenuItem miXsd        = menuItem(I18n.t("menu.xml.loadXsd"), null, () -> withActive(s -> s.getController().loadXsd()));
         MenuItem miValida     = menuItem(I18n.t("menu.xml.validate"), "Ctrl+E",  () -> withActive(s -> s.getController().validate()));
         MenuItem miXsdInfo    = menuItem(I18n.t("menu.xml.xsdFolderInfo"), null, this::showXsdFolderInfo);
+        MenuItem miXPath      = menuItem(I18n.t("menu.xml.xPath"), null, () -> withActive(s -> s.getController().showXPathDialog()));
+        MenuItem miDiff       = menuItem(I18n.t("menu.xml.diff"), null, () -> withActive(s -> s.getController().compareWithFile()));
+        MenuItem miBatch      = menuItem(I18n.t("menu.xml.batchValidate"), null, () -> withActive(s -> s.getController().batchValidateFolder()));
+        MenuItem miSearchFiles = menuItem(I18n.t("menu.xml.searchFiles"), null, () -> withActive(s -> s.getController().searchInFiles()));
+        MenuItem miSample     = menuItem(I18n.t("menu.xml.sampleFromXsd"), null, () -> withActive(s -> s.getController().generateSampleFromXsd()));
+        MenuItem miInfer      = menuItem(I18n.t("menu.xml.inferXsd"), null, () -> withActive(s -> s.getController().inferXsdFromDocument()));
+
+        Menu menuConvert = new Menu(I18n.t("menu.xml.convert"));
+        menuConvert.getItems().addAll(
+            menuItem(I18n.t("menu.xml.toJson"), null, () -> withActive(s -> s.getController().convertToJson())),
+            menuItem(I18n.t("menu.xml.fromJson"), null, () -> withActive(s -> s.getController().convertFromJson())),
+            menuItem(I18n.t("menu.xml.toCsv"), null, () -> withActive(s -> s.getController().convertToCsv()))
+        );
 
         Menu menuXml = new Menu(I18n.t("menu.xml"));
         menuXml.getItems().addAll(
-            miPretty,
+            miPretty, miMinify,
             new SeparatorMenuItem(),
             miXsdFolder, miXsdInfo,
             new SeparatorMenuItem(),
-            miXsd, miValida
+            miXsd, miValida, miBatch,
+            new SeparatorMenuItem(),
+            miXPath, miDiff, miSearchFiles, miSample, miInfer,
+            new SeparatorMenuItem(),
+            menuConvert
         );
 
         MenuItem miUpdate = menuItem(I18n.t("menu.help.checkUpdates"), null, this::checkForUpdatesManually);
@@ -486,9 +593,12 @@ public class MainStage {
         CheckMenuItem miAutoUpdate = new CheckMenuItem(I18n.t("menu.settings.autoUpdate"));
         miAutoUpdate.setSelected(UpdateChecker.isAutoCheckEnabled());
         miAutoUpdate.setOnAction(e -> UpdateChecker.setAutoCheckEnabled(miAutoUpdate.isSelected()));
+        CheckMenuItem miDark = new CheckMenuItem(I18n.t("menu.settings.darkTheme"));
+        miDark.setSelected(darkTheme);
+        miDark.setOnAction(e -> setDarkTheme(miDark.isSelected()));
 
         Menu menuSettings = new Menu(I18n.t("menu.settings"));
-        menuSettings.getItems().addAll(menuLingua, new SeparatorMenuItem(), miAutoUpdate);
+        menuSettings.getItems().addAll(menuLingua, new SeparatorMenuItem(), miDark, miAutoUpdate);
         return menuSettings;
     }
 
@@ -581,6 +691,14 @@ public class MainStage {
         acc.put(new KeyCodeCombination(KeyCode.P, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().prettyPrint()));
         acc.put(new KeyCodeCombination(KeyCode.E, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().validate()));
         acc.put(new KeyCodeCombination(KeyCode.F, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().toggleSearch()));
+        acc.put(new KeyCodeCombination(KeyCode.H, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().toggleReplace()));
+        acc.put(new KeyCodeCombination(KeyCode.M, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN), () -> withActive(s -> s.getController().selectMatchingTag()));
+        acc.put(new KeyCodeCombination(KeyCode.P, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN), () -> withActive(s -> s.getController().minify()));
+        acc.put(new KeyCodeCombination(KeyCode.EQUALS, KeyCombination.CONTROL_DOWN),                        () -> applyZoom(1.0));
+        acc.put(new KeyCodeCombination(KeyCode.ADD, KeyCombination.CONTROL_DOWN),                           () -> applyZoom(1.0));
+        acc.put(new KeyCodeCombination(KeyCode.MINUS, KeyCombination.CONTROL_DOWN),                         () -> applyZoom(-1.0));
+        acc.put(new KeyCodeCombination(KeyCode.SUBTRACT, KeyCombination.CONTROL_DOWN),                      () -> applyZoom(-1.0));
+        acc.put(new KeyCodeCombination(KeyCode.DIGIT0, KeyCombination.CONTROL_DOWN),                        this::resetZoom);
         acc.put(new KeyCodeCombination(KeyCode.G, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().showGoToLine()));
         acc.put(new KeyCodeCombination(KeyCode.A, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getEditorPane().selectAll()));
         acc.put(new KeyCodeCombination(KeyCode.TAB, KeyCombination.CONTROL_DOWN),                           this::selectNextTab);

@@ -1,19 +1,33 @@
 package it.touchinformatica.xmleditor.controller;
 
 import it.touchinformatica.xmleditor.model.XmlDocument;
+import it.touchinformatica.xmleditor.service.FileSearchService;
+import it.touchinformatica.xmleditor.service.XmlConversionService;
+import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
+import it.touchinformatica.xmleditor.service.XPathService;
+import it.touchinformatica.xmleditor.service.XsdInferenceService;
+import it.touchinformatica.xmleditor.service.XsdSampleGenerator;
+import it.touchinformatica.xmleditor.util.DraftStore;
 import it.touchinformatica.xmleditor.util.I18n;
 import it.touchinformatica.xmleditor.util.LastPositionManager;
 import it.touchinformatica.xmleditor.util.RecentFilesManager;
 import it.touchinformatica.xmleditor.util.SecureXmlParsing;
 import it.touchinformatica.xmleditor.util.XsdFolderManager;
 import it.touchinformatica.xmleditor.view.*;
+import javafx.animation.KeyFrame;
 import javafx.animation.PauseTransition;
+import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
 import javafx.scene.control.*;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
@@ -31,10 +45,14 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.prefs.Preferences;
 
 /**
  * Controller per una singola EditorSession (un tab).
@@ -48,15 +66,37 @@ public class MainController {
     private final EditorPane           editorPane;
     private final TreePane             treePane;
     private final LogPane              logPane;
+    private final ProblemsPane         problemsPane;
     private final StatusBar            statusBar;
     private final Consumer<List<Path>> refreshRecentMenu;
     private final Consumer<String>     updateTabTitle;
+    private final Consumer<String>     openTextInNewTab;
+    private final BiConsumer<Path, Integer> openFileAtLineInNewTab;
     private final XsdFolderManager     xsdFolderMgr;
 
     /** Oltre questa dimensione l'albero si aggiorna solo su apertura e pretty print. */
     private static final int MAX_LIVE_TREE_CHARS = 5_000_000;
 
     private final PauseTransition treeDebounce = new PauseTransition(Duration.millis(700));
+    private final PauseTransition validationDebounce = new PauseTransition(Duration.millis(1200));
+    private final PauseTransition draftDebounce = new PauseTransition(Duration.millis(1000));
+    private final Timeline externalWatch;
+
+    private static final Preferences PREFS = Preferences.userNodeForPackage(MainController.class);
+    private static final String PREF_LIVE_VALIDATION = "live_validation";
+    private static volatile boolean liveValidationEnabled =
+        PREFS.getBoolean(PREF_LIVE_VALIDATION, false);
+
+    public static boolean isLiveValidationEnabled() { return liveValidationEnabled; }
+
+    public static void setLiveValidationEnabled(boolean enabled) {
+        liveValidationEnabled = enabled;
+        PREFS.putBoolean(PREF_LIVE_VALIDATION, enabled);
+    }
+
+    /** Impronta (dimensione+mtime) dell’ultima versione nota del file aperto. */
+    private volatile String observedFileStamp;
+    private volatile String notifiedExternalStamp;
 
     private final Object saveLock = new Object();
     /** Ultima versione del testo scritta: le scritture più vecchie non devono vincere. */
@@ -79,9 +119,12 @@ public class MainController {
                           EditorPane editorPane,
                           TreePane treePane,
                           LogPane logPane,
+                          ProblemsPane problemsPane,
                           StatusBar statusBar,
                           Consumer<List<Path>> refreshRecentMenu,
-                          Consumer<String> updateTabTitle) {
+                          Consumer<String> updateTabTitle,
+                          Consumer<String> openTextInNewTab,
+                          BiConsumer<Path, Integer> openFileAtLineInNewTab) {
         this.xmlService        = xmlService;
         this.recentMgr         = recentMgr;
         this.lastPosMgr        = new LastPositionManager();
@@ -89,11 +132,20 @@ public class MainController {
         this.editorPane        = editorPane;
         this.treePane          = treePane;
         this.logPane           = logPane;
+        this.problemsPane      = problemsPane;
         this.statusBar         = statusBar;
         this.refreshRecentMenu = refreshRecentMenu;
         this.updateTabTitle    = updateTabTitle;
+        this.openTextInNewTab  = openTextInNewTab;
+        this.openFileAtLineInNewTab = openFileAtLineInNewTab;
 
         treePane.setOnNodeSelected(node -> editorPane.selectTagAt(node.line(), node.column()));
+        treePane.setOnCopyXPath(xpath -> copyToClipboard(xpath));
+        treePane.setOnCopySubtree(node -> {
+            String subtree = editorPane.extractElementAt(node.line(), node.column());
+            if (subtree != null) copyToClipboard(subtree);
+        });
+        problemsPane.setOnProblemSelected(err -> editorPane.goToLine(err.line()));
 
         // Statusbar: riga:colonna in tempo reale
         editorPane.getCodeArea().caretPositionProperty().addListener((obs, old, pos) -> refreshStatus());
@@ -106,7 +158,32 @@ public class MainController {
             String text = editorPane.getText();
             if (text.length() <= MAX_LIVE_TREE_CHARS) rebuildTree(text);
         });
-        editorPane.getCodeArea().textProperty().addListener((obs, old, val) -> treeDebounce.playFromStart());
+        validationDebounce.setOnFinished(e -> {
+            if (!disposed && liveValidationEnabled) validateLive();
+        });
+        draftDebounce.setOnFinished(e -> {
+            if (!disposed) saveDraftAsync();
+        });
+        editorPane.getCodeArea().textProperty().addListener((obs, old, val) -> {
+            treeDebounce.playFromStart();
+            if (liveValidationEnabled) validationDebounce.playFromStart();
+            draftDebounce.playFromStart();
+        });
+
+        externalWatch = new Timeline(new KeyFrame(Duration.seconds(5), e -> checkExternalChange()));
+        externalWatch.setCycleCount(Timeline.INDEFINITE);
+        externalWatch.play();
+    }
+
+    public Path getCurrentPath() {
+        return currentDoc != null ? currentDoc.getFilePath() : null;
+    }
+
+    private void copyToClipboard(String text) {
+        ClipboardContent content = new ClipboardContent();
+        content.putString(text);
+        Clipboard.getSystemClipboard().setContent(content);
+        logPane.log(I18n.t("log.copiedToClipboard"), "ok");
     }
 
     /** Aggiorna la statusbar con la posizione del caret; da richiamare anche al cambio tab. */
@@ -133,6 +210,9 @@ public class MainController {
         xsdInstallGeneration.incrementAndGet();
         pendingXsdPath = null;
         treeDebounce.stop();
+        validationDebounce.stop();
+        draftDebounce.stop();
+        externalWatch.stop();
     }
 
     /** Finestra a cui agganciare i dialoghi, così non finiscono dietro l'applicazione. */
@@ -150,6 +230,15 @@ public class MainController {
         if (searchBar != null) searchBar.toggleVisible();
     }
 
+    public void toggleReplace() {
+        if (searchBar != null) searchBar.showReplace();
+    }
+
+    /** Seleziona l’elemento attorno al caret (Ctrl+Shift+M). */
+    public void selectMatchingTag() {
+        editorPane.selectMatchingTag();
+    }
+
     // ──────────────────────────────────────────────
     // NUOVO
     // ──────────────────────────────────────────────
@@ -161,6 +250,9 @@ public class MainController {
         pendingXsdPath = null;
         editorPane.newDocument();
         treePane.clear();
+        problemsPane.clear();
+        observedFileStamp = null;
+        notifiedExternalStamp = null;
         currentDoc = null;
         currentXsdPath = null;   // uno schema caricato a mano vale solo per il documento precedente
         updateTabTitle.accept(I18n.t("doc.untitled"));
@@ -174,7 +266,12 @@ public class MainController {
 
     /** Apre il file rilevandone l'encoding dal BOM o dalla dichiarazione XML. */
     public boolean openPath(Path path) {
-        return openPath(path, null, true);
+        return openPath(path, null, true, 0);
+    }
+
+    /** Apre il file e porta il cursore alla riga indicata (risultati di ricerca/batch). */
+    public boolean openPath(Path path, int initialLine) {
+        return openPath(path, null, true, initialLine);
     }
 
     /**
@@ -184,15 +281,15 @@ public class MainController {
      *                meglio aprirlo con gli accenti sbagliati che non aprirlo.
      */
     public boolean openPath(Path path, Charset charset) {
-        return openPath(path, charset, true);
+        return openPath(path, charset, true, 0);
     }
 
     /** Solo per chi ha già chiesto all'utente se sostituire il documento corrente. */
     public boolean openPathUnchecked(Path path) {
-        return openPath(path, null, false);
+        return openPath(path, null, false, 0);
     }
 
-    private boolean openPath(Path path, Charset charset, boolean confirm) {
+    private boolean openPath(Path path, Charset charset, boolean confirm, int initialLine) {
         // Anche un chiamante esterno non può più sovrascrivere modifiche non salvate.
         if (confirm && !confirmDiscardChanges()) return false;
         if (currentDoc != null && currentDoc.getFilePath() != null) {
@@ -240,6 +337,9 @@ public class MainController {
                     editorPane.setBom(hadBom);
                     editorPane.setEncoding(used.name());
                     editorPane.setLineEnding(le);
+                    problemsPane.clear();
+                    observedFileStamp = fileStamp(path);
+                    notifiedExternalStamp = null;
                     updateTabTitle.accept(path.getFileName().toString());
                     statusBar.setStatus(I18n.t("log.opened", path.getFileName(), size, used.name(), le));
                     logPane.log(I18n.t("log.loaded", path, size, used.name(), le), "ok");
@@ -248,8 +348,13 @@ public class MainController {
                     refreshRecentMenu.accept(recentMgr.getRecentFiles());
                     rebuildTree(content);
                     autoSelectSchemaAsync(content, path, token);
-                    int savedLine = lastPosMgr.loadPosition(path);
-                    if (savedLine > 1) editorPane.goToLine(savedLine);
+                    if (initialLine > 0) {
+                        editorPane.goToLine(initialLine);
+                    } else {
+                        int savedLine = lastPosMgr.loadPosition(path);
+                        if (savedLine > 1) editorPane.goToLine(savedLine);
+                    }
+                    restoreDraftIfPresent(path, token);
                 });
             } catch (IOException e) {
                 Platform.runLater(() -> {
@@ -259,6 +364,152 @@ public class MainController {
             }
         });
         return true;
+    }
+
+    private static String fileStamp(Path path) {
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            return attrs.size() + ":" + attrs.lastModifiedTime().toMillis();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static long fileMtimeMillis(Path path) {
+        try {
+            return Files.getLastModifiedTime(path).toMillis();
+        } catch (IOException e) {
+            return 0L;
+        }
+    }
+
+    /** Salva in background la bozza del documento corrente, se modificato. */
+    private void saveDraftAsync() {
+        Path target = getCurrentPath();
+        if (target == null || !editorPane.isModified()) return;
+        String content = editorPane.getText();
+        String encoding = editorPane.getEncoding();
+        String lineEnding = editorPane.getLineEnding();
+        long sourceModified = fileMtimeMillis(target);
+        Thread.ofVirtual().start(() -> {
+            try {
+                DraftStore.save(target, content, encoding, lineEnding, sourceModified);
+            } catch (IOException ignored) {
+                // La bozza è unExtra di sicurezza: un suo fallimento non deve disturbare.
+            }
+        });
+    }
+
+    /** Se esiste una bozza più nuova del file, propone di ripristinarla. */
+    private void restoreDraftIfPresent(Path path, long token) {
+        Thread.ofVirtual().start(() -> {
+            var loaded = DraftStore.load(path);
+            if (loaded.isEmpty()) return;
+            DraftStore.Draft draft = loaded.get();
+            Platform.runLater(() -> {
+                if (disposed || token != openGeneration.get()) return;
+                if (!path.equals(getCurrentPath())) return;
+                long sourceModified = fileMtimeMillis(path);
+                boolean differs = !draft.content().equals(editorPane.getText());
+                if (!differs) {
+                    Thread.ofVirtual().start(() -> DraftStore.delete(path));
+                    return;
+                }
+                if (draft.draftModifiedMillis() <= sourceModified) return;
+
+                Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+                alert.initOwner(owner());
+                alert.setTitle(I18n.t("dialog.draft.title"));
+                alert.setHeaderText(I18n.t("dialog.draft.header", path.getFileName()));
+                alert.setContentText(I18n.t("dialog.draft.content"));
+                ButtonType btnRestore = new ButtonType(I18n.t("dialog.draft.restore"));
+                ButtonType btnDiscard = new ButtonType(I18n.t("dialog.draft.discard"),
+                    ButtonBar.ButtonData.OK_DONE);
+                alert.getButtonTypes().setAll(btnRestore, btnDiscard);
+                var choice = alert.showAndWait();
+                if (choice.isPresent() && choice.get() == btnRestore) {
+                    editorPane.setEncoding(draft.encoding());
+                    editorPane.setLineEnding(draft.lineEnding());
+                    editorPane.replaceText(draft.content());
+                    logPane.log(I18n.t("log.draftRestored"), "ok");
+                } else if (choice.isPresent() && choice.get() == btnDiscard) {
+                    Thread.ofVirtual().start(() -> DraftStore.delete(path));
+                    logPane.log(I18n.t("log.draftDiscarded"), "warn");
+                }
+            });
+        });
+    }
+
+    /** Polling leggero: se il file aperto cambia su disco, lo segnala una sola volta. */
+    private void checkExternalChange() {
+        if (disposed) return;
+        Path path = getCurrentPath();
+        if (path == null) return;
+        String stamp = fileStamp(path);
+        if (stamp == null || stamp.equals(observedFileStamp) || stamp.equals(notifiedExternalStamp)) return;
+        notifiedExternalStamp = stamp;
+
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.initOwner(owner());
+        alert.setTitle(I18n.t("dialog.externalChanged.title"));
+        alert.setHeaderText(I18n.t("dialog.externalChanged.header", path.getFileName()));
+        alert.setContentText(I18n.t("dialog.externalChanged.content"));
+        ButtonType btnReload = new ButtonType(I18n.t("dialog.externalChanged.reload"));
+        ButtonType btnKeep = new ButtonType(I18n.t("dialog.externalChanged.keep"),
+            ButtonBar.ButtonData.CANCEL_CLOSE);
+        alert.getButtonTypes().setAll(btnReload, btnKeep);
+        var choice = alert.showAndWait();
+        if (choice.isPresent() && choice.get() == btnReload) {
+            openPath(path);
+        } else {
+            observedFileStamp = stamp;   // accetta la versione esterna come base
+            logPane.log(I18n.t("log.externalChangedKept", path.getFileName()), "warn");
+        }
+    }
+
+    /** Popola il pannello Problemi con l’esito di una validazione. */
+    private void showValidationProblems(XmlService.ValidationResult result) {
+        List<ProblemsPane.ProblemRow> rows = result.errors().stream()
+            .map(e -> new ProblemsPane.ProblemRow(e, e.schemaFile()))
+            .toList();
+        problemsPane.setProblems(rows);
+    }
+
+    /** Esegue subito la validazione live, se è abilitata (usato dal menu). */
+    public void runLiveValidation() {
+        if (liveValidationEnabled) validateLive();
+    }
+
+    /** Validazione a pausa di battitura (solo se abilitata nelle impostazioni). */
+    private void validateLive() {
+        Path schema = pendingXsdPath != null ? pendingXsdPath : currentXsdPath;
+        if (schema == null) {
+            problemsPane.clear();
+            return;
+        }
+        String content = editorPane.getText();
+        Thread.ofVirtual().start(() -> {
+            XmlService.ValidationResult result;
+            try {
+                result = xmlService.validate(content, schema);
+            } catch (RuntimeException e) {
+                return;
+            }
+            Platform.runLater(() -> {
+                if (disposed || !liveValidationEnabled) return;
+                if (!editorPane.getText().equals(content)) return;
+                showValidationProblems(result);
+                if (result.valid()) {
+                    statusBar.setStatus(I18n.t("status.validationOk"));
+                } else if (!result.schemaBroken()) {
+                    long n = result.errors().stream()
+                        .filter(e -> e.severity() != XmlService.Severity.WARNING).count();
+                    statusBar.setStatus(I18n.t("status.validationFailed", n));
+                } else {
+                    statusBar.setStatus(I18n.t("status.schemaInvalid"));
+                }
+            });
+        });
     }
 
     public void saveCurrentPosition() {
@@ -315,6 +566,7 @@ public class MainController {
         if (blocking) {
             try {
                 synchronized (saveLock) { writeAtomically(path, content, charset); }
+                observedFileStamp = fileStamp(path);
                 onSaved(path, content, version);
                 return true;
             } catch (IOException e) {
@@ -331,6 +583,7 @@ public class MainController {
                     if (version != saveVersion) return;
                     writeAtomically(path, content, charset);
                 }
+                observedFileStamp = fileStamp(path);
                 Platform.runLater(() -> onSaved(path, content, version));
             } catch (IOException e) {
                 Platform.runLater(() -> logPane.log(I18n.t("log.saveError", e.getMessage()), "error"));
@@ -349,6 +602,7 @@ public class MainController {
         boolean unchanged = stripLeadingBom(content).equals(stripLeadingBom(
             restoreLineEndings(editorPane.getText(), editorPane.getLineEnding())));
         if (unchanged) editorPane.markSaved();
+        Thread.ofVirtual().start(() -> DraftStore.delete(path));
         updateTabTitle.accept(path.getFileName().toString());
         statusBar.setStatus(I18n.t("log.saved", path));
         logPane.log(I18n.t("log.saved", path), "ok");
@@ -463,6 +717,492 @@ public class MainController {
                 });
             }
         });
+    }
+
+    // ──────────────────────────────────────────────
+    // STRUMENTI XML
+    // ──────────────────────────────────────────────
+
+    private interface TextTransform {
+        String apply(String text) throws Exception;
+    }
+
+    /** Applica una trasformazione in background e apre il risultato in una nuova scheda. */
+    private void openTransformed(String input, TextTransform transform, String successKey) {
+        if (disposed) return;
+        Thread.ofVirtual().start(() -> {
+            try {
+                String output = transform.apply(input);
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    if (openTextInNewTab != null) openTextInNewTab.accept(output);
+                    logPane.log(I18n.t(successKey), "ok");
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+                });
+            }
+        });
+    }
+
+    public void minify() {
+        String content = editorPane.getText();
+        Charset charset = editorPane.getCharset();
+        statusBar.setStatus(I18n.t("log.minifying"));
+        Thread.ofVirtual().start(() -> {
+            try {
+                String result = xmlService.minify(content, charset);
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    if (!editorPane.getText().equals(content)) {
+                        logPane.log(I18n.t("log.prettyPrintStale"), "warn");
+                        statusBar.setStatus(I18n.t("status.ready"));
+                        return;
+                    }
+                    editorPane.replaceText(result);
+                    logPane.log(I18n.t("log.minifyDone"), "ok");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                    rebuildTree(result);
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.minifyFailed", e.getMessage()), "error");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            }
+        });
+    }
+
+    public void generateSampleFromXsd() {
+        Path schema = pendingXsdPath != null ? pendingXsdPath : currentXsdPath;
+        if (schema == null) {
+            logPane.log(I18n.t("log.noSchema"), "warn");
+            loadXsd();
+            return;
+        }
+        Thread.ofVirtual().start(() -> {
+            try {
+                String sample = new XsdSampleGenerator().generate(schema);
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    if (openTextInNewTab != null) openTextInNewTab.accept(sample);
+                    logPane.log(I18n.t("log.sampleGenerated", schema.getFileName()), "ok");
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+                });
+            }
+        });
+    }
+
+    public void inferXsdFromDocument() {
+        openTransformed(editorPane.getText(),
+            text -> new XsdInferenceService().infer(text), "log.xsdInferred");
+    }
+
+    public void convertToJson() {
+        openTransformed(editorPane.getText(),
+            text -> new XmlConversionService().xmlToJson(text), "log.jsonConverted");
+    }
+
+    public void convertFromJson() {
+        openTransformed(editorPane.getText(),
+            text -> new XmlConversionService().jsonToXml(text), "log.xmlConverted");
+    }
+
+    public void convertToCsv() {
+        openTransformed(editorPane.getText(),
+            text -> new XmlConversionService().xmlToCsv(text), "log.csvConverted");
+    }
+
+    public void showXPathDialog() {
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.initOwner(owner());
+        dialog.setTitle(I18n.t("xpath.title"));
+        dialog.setHeaderText(I18n.t("xpath.header"));
+
+        TextField expression = new TextField();
+        expression.setPromptText(I18n.t("xpath.prompt"));
+        Button btnRun = new Button(I18n.t("xpath.run"));
+        Button btnCopy = new Button(I18n.t("dialog.copy"));
+        ListView<String> results = new ListView<>();
+        VBox.setVgrow(results, Priority.ALWAYS);
+        HBox controls = new HBox(8, expression, btnRun, btnCopy);
+        HBox.setHgrow(expression, Priority.ALWAYS);
+        VBox content = new VBox(8, controls, results);
+        dialog.getDialogPane().setContent(content);
+        dialog.getDialogPane().setPrefWidth(700);
+        dialog.getDialogPane().setPrefHeight(420);
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+
+        Runnable runQuery = () -> {
+            String query = expression.getText() == null ? "" : expression.getText().trim();
+            if (query.isBlank()) return;
+            String xml = editorPane.getText();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    var found = new XPathService().evaluate(xml, query);
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        results.getItems().clear();
+                        if (found.isEmpty()) {
+                            results.getItems().add(I18n.t("search.noResults"));
+                        } else {
+                            found.forEach(r -> results.getItems().add(r.path() + "  =  " + r.value()));
+                        }
+                    });
+                } catch (Exception e) {
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        results.getItems().setAll(I18n.t("xpath.invalid", e.getMessage()));
+                    });
+                }
+            });
+        };
+        btnRun.setOnAction(e -> runQuery.run());
+        expression.setOnAction(e -> runQuery.run());
+        btnCopy.setOnAction(e -> {
+            String selected = results.getSelectionModel().getSelectedItem();
+            if (selected != null) copyToClipboard(selected);
+        });
+        results.setOnMouseClicked(e -> {
+            if (e.getClickCount() == 2) {
+                String selected = results.getSelectionModel().getSelectedItem();
+                if (selected != null) copyToClipboard(selected);
+            }
+        });
+        dialog.show();
+    }
+
+    public void compareWithFile() {
+        FileChooser fc = new FileChooser();
+        fc.setTitle(I18n.t("filechooser.open"));
+        fc.getExtensionFilters().addAll(
+            new FileChooser.ExtensionFilter(I18n.t("filter.xml"), "*.xml"),
+            new FileChooser.ExtensionFilter(I18n.t("filter.allFiles"), "*.*"));
+        java.io.File file = fc.showOpenDialog(owner());
+        if (file == null) return;
+        Path other = file.toPath();
+        String left = editorPane.getText();
+        statusBar.setStatus(I18n.t("log.loading", other.getFileName()));
+        Thread.ofVirtual().start(() -> {
+            try {
+                String raw;
+                Charset charset = detectCharset(other);
+                try {
+                    raw = Files.readString(other, charset);
+                } catch (CharacterCodingException e) {
+                    raw = Files.readString(other, StandardCharsets.ISO_8859_1);
+                }
+                String right = normalizeLineEndings(stripLeadingBom(raw));
+                var entries = new XmlDiffService().compare(left, right);
+                Platform.runLater(() -> {
+                    if (!disposed) showDiffDialog(entries, left);
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+                });
+            }
+        });
+    }
+
+    private void showDiffDialog(List<XmlDiffService.DiffEntry> entries, String leftText) {
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.initOwner(owner());
+        dialog.setTitle(I18n.t("dialog.diff.title"));
+        dialog.setHeaderText(I18n.t("dialog.diff.header", entries.size()));
+
+        ListView<String> rows = new ListView<>();
+        entries.forEach(e -> rows.getItems().add(diffLabel(e) + "  " + e.path() + "  " + e.detail()));
+        if (entries.isEmpty()) rows.getItems().add(I18n.t("dialog.diff.none"));
+        VBox.setVgrow(rows, Priority.ALWAYS);
+        dialog.getDialogPane().setContent(rows);
+        dialog.getDialogPane().setPrefWidth(720);
+        dialog.getDialogPane().setPrefHeight(420);
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+
+        rows.setOnMouseClicked(e -> {
+            if (e.getClickCount() == 2) {
+                int idx = rows.getSelectionModel().getSelectedIndex();
+                if (idx >= 0 && idx < entries.size()) goToDiffEntry(entries.get(idx), leftText);
+            }
+        });
+        dialog.show();
+    }
+
+    private static String diffLabel(XmlDiffService.DiffEntry entry) {
+        return I18n.t(switch (entry.kind()) {
+            case ADDED -> "diff.added";
+            case REMOVED -> "diff.removed";
+            case TAG_CHANGED -> "diff.tagChanged";
+            case TEXT_CHANGED -> "diff.textChanged";
+            case ATTRIBUTE_CHANGED -> "diff.attributeChanged";
+        });
+    }
+
+    private void goToDiffEntry(XmlDiffService.DiffEntry entry, String leftText) {
+        String needle = "<" + entry.tag();
+        int occurrence = 1;
+        // L’indice, se presente, è sull’ultimo segmento del percorso.
+        String lastSegment = entry.path().substring(entry.path().lastIndexOf('/') + 1);
+        var im = java.util.regex.Pattern.compile("\\[(\\d+)\\]$").matcher(lastSegment);
+        if (im.find()) occurrence = Integer.parseInt(im.group(1));
+
+        int seen = 0;
+        int idx = 0;
+        while (idx < leftText.length()) {
+            int at = leftText.indexOf(needle, idx);
+            if (at < 0) return;
+            int after = at + needle.length();
+            if (after < leftText.length()) {
+                char c = leftText.charAt(after);
+                if (Character.isWhitespace(c) || c == '>' || c == '/') {
+                    seen++;
+                    if (seen == occurrence) {
+                        int line = 1;
+                        for (int i = 0; i < at; i++) if (leftText.charAt(i) == '\n') line++;
+                        editorPane.goToLine(line);
+                        return;
+                    }
+                }
+            }
+            idx = at + needle.length();
+        }
+    }
+
+    private record BatchRow(Path file, String status, Path schema, String detail, int line) {}
+
+    public void batchValidateFolder() {
+        if (!xsdFolderMgr.isConfigured()) {
+            logPane.log(I18n.t("log.noSchema"), "warn");
+            return;
+        }
+        DirectoryChooser dc = new DirectoryChooser();
+        dc.setTitle(I18n.t("filechooser.xsdFolder"));
+        java.io.File dir = dc.showDialog(owner());
+        if (dir == null) return;
+        Path folder = dir.toPath();
+        statusBar.setStatus(I18n.t("log.batchRunning", folder.getFileName()));
+
+        Thread.ofVirtual().start(() -> {
+            List<BatchRow> rows = new ArrayList<>();
+            try {
+                List<Path> files = new ArrayList<>();
+                Files.walkFileTree(folder, new SimpleFileVisitor<>() {
+                    @Override
+                    public FileVisitResult visitFile(Path f, java.nio.file.attribute.BasicFileAttributes a) {
+                        if (a.isRegularFile()
+                                && f.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".xml")) {
+                            files.add(f);
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public FileVisitResult visitFileFailed(Path f, IOException exc) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+                files.sort(null);
+                for (Path file : files) {
+                    rows.add(batchValidateOne(file));
+                }
+            } catch (IOException e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+                });
+                return;
+            }
+            Platform.runLater(() -> {
+                if (!disposed) showBatchDialog(rows, folder);
+            });
+        });
+    }
+
+    private BatchRow batchValidateOne(Path file) {
+        try {
+            Charset charset = detectCharset(file);
+            String raw;
+            try {
+                raw = Files.readString(file, charset);
+            } catch (CharacterCodingException e) {
+                raw = Files.readString(file, StandardCharsets.ISO_8859_1);
+            }
+            String text = normalizeLineEndings(stripLeadingBom(raw));
+            var root = detectDocumentRoot(text);
+            String hint = extractSchemaLocationFilename(text);
+            var match = xsdFolderMgr.findSchemaFor(root, file.getFileName().toString(), hint);
+            if (match.isEmpty()) {
+                return new BatchRow(file, I18n.t("batch.noSchema"), null,
+                    I18n.t("log.noSchema"), 0);
+            }
+            Path schema = match.get().path();
+            var result = xmlService.validate(text, schema);
+            if (result.valid()) {
+                return new BatchRow(file, I18n.t("batch.valid"), schema, "", 0);
+            }
+            var first = result.errors().stream()
+                .filter(e -> e.severity() != XmlService.Severity.WARNING)
+                .findFirst().orElse(result.errors().isEmpty() ? null : result.errors().get(0));
+            String detail = first == null ? "" : (first.line() > 0 ? "Line " + first.line() + ": " : "")
+                + first.message();
+            String status = result.schemaBroken() ? I18n.t("status.schemaInvalid") : I18n.t("batch.invalid");
+            return new BatchRow(file, status, schema, detail, first == null ? 0 : first.line());
+        } catch (Exception e) {
+            return new BatchRow(file, I18n.t("batch.invalid"), null,
+                String.valueOf(e.getMessage()), 0);
+        }
+    }
+
+    private void showBatchDialog(List<BatchRow> rows, Path folder) {
+        long valid = rows.stream().filter(r -> r.status().equals(I18n.t("batch.valid"))).count();
+        long noSchema = rows.stream().filter(r -> r.status().equals(I18n.t("batch.noSchema"))).count();
+        long invalid = rows.size() - valid - noSchema;
+
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.initOwner(owner());
+        dialog.setTitle(I18n.t("batch.title"));
+        dialog.setHeaderText(I18n.t("batch.summary", rows.size(), valid, invalid, noSchema));
+
+        ListView<BatchRow> list = new ListView<>();
+        list.getItems().setAll(rows);
+        list.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(BatchRow row, boolean empty) {
+                super.updateItem(row, empty);
+                if (empty || row == null) {
+                    setText(null);
+                } else {
+                    String symbol = row.status().equals(I18n.t("batch.valid")) ? "✔" : "✖";
+                    setText(symbol + " " + folder.relativize(row.file()) + "  [" + row.status() + "] "
+                        + (row.schema() != null ? row.schema().getFileName() + "  " : "") + row.detail());
+                }
+            }
+        });
+        VBox.setVgrow(list, Priority.ALWAYS);
+
+        Button btnExport = new Button(I18n.t("batch.export"));
+        btnExport.setOnAction(e -> exportBatchCsv(rows));
+
+        VBox content = new VBox(8, list, btnExport);
+        dialog.getDialogPane().setContent(content);
+        dialog.getDialogPane().setPrefWidth(760);
+        dialog.getDialogPane().setPrefHeight(460);
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+
+        list.setOnMouseClicked(e -> {
+            if (e.getClickCount() == 2) {
+                BatchRow row = list.getSelectionModel().getSelectedItem();
+                if (row != null && openFileAtLineInNewTab != null) {
+                    openFileAtLineInNewTab.accept(row.file(), row.line());
+                    dialog.close();
+                }
+            }
+        });
+        dialog.show();
+    }
+
+    private void exportBatchCsv(List<BatchRow> rows) {
+        FileChooser fc = new FileChooser();
+        fc.setTitle(I18n.t("filechooser.save"));
+        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("CSV", "*.csv"));
+        java.io.File file = fc.showSaveDialog(owner());
+        if (file == null) return;
+        StringBuilder sb = new StringBuilder("file,status,schema,line,detail\n");
+        for (BatchRow row : rows) {
+            sb.append(csvEscape(row.file().toString())).append(',')
+                .append(csvEscape(row.status())).append(',')
+                .append(csvEscape(row.schema() == null ? "" : row.schema().toString())).append(',')
+                .append(row.line()).append(',')
+                .append(csvEscape(row.detail())).append('\n');
+        }
+        try {
+            Files.writeString(file.toPath(), sb.toString(), StandardCharsets.UTF_8);
+            logPane.log(I18n.t("log.saved", file.toPath()), "ok");
+        } catch (IOException e) {
+            logPane.log(I18n.t("log.saveError", e.getMessage()), "error");
+        }
+    }
+
+    private static String csvEscape(String value) {
+        String v = value == null ? "" : value;
+        return v.contains(",") || v.contains("\"") || v.contains("\n")
+            ? '"' + v.replace("\"", "\"\"") + '"' : v;
+    }
+
+    public void searchInFiles() {
+        DirectoryChooser dc = new DirectoryChooser();
+        dc.setTitle(I18n.t("filechooser.xsdFolder"));
+        if (getCurrentPath() != null && getCurrentPath().getParent() != null) {
+            dc.setInitialDirectory(getCurrentPath().getParent().toFile());
+        }
+        java.io.File dir = dc.showDialog(owner());
+        if (dir == null) return;
+
+        TextInputDialog queryDialog = new TextInputDialog();
+        queryDialog.initOwner(owner());
+        queryDialog.setTitle(I18n.t("filesearch.title"));
+        queryDialog.setHeaderText(I18n.t("filesearch.header", dir.toPath().getFileName()));
+        queryDialog.setContentText(I18n.t("search.prompt"));
+        var queryOpt = queryDialog.showAndWait();
+        if (queryOpt.isEmpty() || queryOpt.get().isBlank()) return;
+
+        Path folder = dir.toPath();
+        String query = queryOpt.get();
+        Thread.ofVirtual().start(() -> {
+            try {
+                var matches = new FileSearchService().search(folder, query, false, 500);
+                Platform.runLater(() -> {
+                    if (!disposed) showFileSearchDialog(matches, folder);
+                });
+            } catch (IOException e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+                });
+            }
+        });
+    }
+
+    private void showFileSearchDialog(List<FileSearchService.Match> matches, Path folder) {
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.initOwner(owner());
+        dialog.setTitle(I18n.t("filesearch.title"));
+        dialog.setHeaderText(I18n.t("filesearch.results", matches.size()));
+
+        ListView<FileSearchService.Match> list = new ListView<>();
+        list.getItems().setAll(matches);
+        list.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(FileSearchService.Match match, boolean empty) {
+                super.updateItem(match, empty);
+                if (empty || match == null) {
+                    setText(null);
+                } else {
+                    setText(folder.relativize(match.file()) + ":" + match.line() + ":"
+                        + match.column() + "  " + match.snippet());
+                }
+            }
+        });
+        VBox.setVgrow(list, Priority.ALWAYS);
+        dialog.getDialogPane().setContent(list);
+        dialog.getDialogPane().setPrefWidth(760);
+        dialog.getDialogPane().setPrefHeight(420);
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+
+        list.setOnMouseClicked(e -> {
+            if (e.getClickCount() == 2) {
+                var match = list.getSelectionModel().getSelectedItem();
+                if (match != null && openFileAtLineInNewTab != null) {
+                    openFileAtLineInNewTab.accept(match.file(), match.line());
+                    dialog.close();
+                }
+            }
+        });
+        dialog.show();
     }
 
     // ──────────────────────────────────────────────
@@ -614,7 +1354,17 @@ public class MainController {
         String content = editorPane.getText();
         statusBar.setStatus(I18n.t("log.validating", finalXsd.getFileName()));
         Thread.ofVirtual().start(() -> {
-            XmlService.ValidationResult result = xmlService.validate(content, finalXsd);
+            XmlService.ValidationResult result;
+            try {
+                result = xmlService.validate(content, finalXsd);
+            } catch (Exception | StackOverflowError e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+                return;
+            }
             Platform.runLater(() -> {
                 if (disposed) return;
                 if (!editorPane.getText().equals(content)) {
@@ -622,6 +1372,7 @@ public class MainController {
                     statusBar.setStatus(I18n.t("status.ready"));
                     return;
                 }
+                showValidationProblems(result);
                 if (result.valid()) {
                     logPane.log(I18n.t("log.valid", finalXsd.getFileName()), "ok");
                     result.errors().forEach(err -> {

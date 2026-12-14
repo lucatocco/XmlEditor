@@ -13,6 +13,7 @@ import javafx.scene.layout.VBox;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -26,18 +27,22 @@ public class EditorSession {
     private final SearchBar      searchBar;
     private final TreePane       treePane;
     private final LogPane        logPane;
+    private final ProblemsPane   problemsPane;
     private final MainController controller;
 
     public EditorSession(XmlService xmlService,
                          RecentFilesManager recentMgr,
                          XsdFolderManager xsdFolderMgr,
                          Consumer<List<Path>> refreshRecentMenu,
-                         StatusBar sharedStatusBar) {
+                         StatusBar sharedStatusBar,
+                         Consumer<String> openTextInNewTab,
+                         BiConsumer<Path, Integer> openFileAtLineInNewTab) {
 
-        this.editorPane = new EditorPane();
-        this.treePane   = new TreePane();
-        this.logPane    = new LogPane();
-        this.searchBar  = new SearchBar(editorPane);
+        this.editorPane    = new EditorPane();
+        this.treePane      = new TreePane();
+        this.logPane       = new LogPane();
+        this.problemsPane  = new ProblemsPane();
+        this.searchBar     = new SearchBar(editorPane);
 
         this.controller = new MainController(
             xmlService,
@@ -46,9 +51,12 @@ public class EditorSession {
             editorPane,
             treePane,
             logPane,
+            problemsPane,
             sharedStatusBar,
             refreshRecentMenu,
-            this::updateTabTitle
+            this::updateTabTitle,
+            openTextInNewTab,
+            openFileAtLineInNewTab
         );
         this.controller.setSearchBar(searchBar);
 
@@ -61,9 +69,14 @@ public class EditorSession {
         //   │           │  logPane                   │
         //   └───────────┴────────────────────────────┘
 
+        javafx.scene.control.SplitPane bottomSplit = new javafx.scene.control.SplitPane();
+        bottomSplit.setOrientation(Orientation.HORIZONTAL);
+        bottomSplit.getItems().addAll(logPane, problemsPane);
+        bottomSplit.setDividerPositions(0.55);
+
         javafx.scene.control.SplitPane vertSplit = new javafx.scene.control.SplitPane();
         vertSplit.setOrientation(Orientation.VERTICAL);
-        vertSplit.getItems().addAll(editorPane, logPane);
+        vertSplit.getItems().addAll(editorPane, bottomSplit);
         vertSplit.setDividerPositions(0.75);
 
         javafx.scene.control.SplitPane horzSplit = new javafx.scene.control.SplitPane();
@@ -125,9 +138,16 @@ public class EditorSession {
     public void applyLanguage() {
         treePane.applyLanguage();
         logPane.applyLanguage();
+        problemsPane.applyLanguage();
         searchBar.applyLanguage();
         controller.applyLanguage();
     }
 
     public boolean openPath(Path path) { return controller.openPath(path); }
+
+    public boolean openPathAtLine(Path path, int line) { return controller.openPath(path, line); }
+
+    public Path getCurrentPath() { return controller.getCurrentPath(); }
+
+    public ProblemsPane getProblemsPane() { return problemsPane; }
 }

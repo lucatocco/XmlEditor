@@ -1,0 +1,55 @@
+/* ─────────────────────────────────────────────
+   XML Editor — tema scuro (caricato sopra editor.css)
+   ───────────────────────────────────────────── */
+
+/* Sfondo generale e superfici */
+.root {
+    -fx-base: #2b2b2b;
+    -fx-background: #242424;
+    -fx-control-inner-background: #1e1e1e;
+    -fx-text-base-color: #e8e8e8;
+    -fx-text-inner-color: #e8e8e8;
+}
+
+.menu-bar, .tool-bar, .tab-pane {
+    -fx-background-color: #2b2b2b;
+}
+
+.tab {
+    -fx-background-color: #333333;
+}
+
+.tab:selected {
+    -fx-background-color: #3d3d3d;
+}
+
+/* Editor */
+.xml-code-area {
+    -fx-background-color: #1e1e1e;
+}
+
+.lineno {
+    -fx-text-fill: #9a9a9a;
+}
+
+/* Syntax highlighting su fondo scuro */
+.xml-tag        { -fx-fill: #7fb2ff; }
+.xml-attr-name  { -fx-fill: #8fd18f; }
+.xml-attr-value { -fx-fill: #ffb37f; }
+.xml-comment    { -fx-fill: #9a9a9a; -fx-font-style: italic; }
+.xml-cdata      { -fx-fill: #7fd4d4; }
+.xml-decl       { -fx-fill: #d3a6ff; }
+.xml-text       { -fx-fill: #e8e8e8; }
+
+/* Albero */
+.tree-tag  { -fx-fill: #7fb2ff; }
+.tree-attr { -fx-fill: #9a9a9a; }
+
+/* Pannelli */
+.panel-title {
+    -fx-text-fill: #d8d8d8;
+}
+
+.split-pane-divider {
+    -fx-background-color: #444444;
+}

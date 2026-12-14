@@ -105,6 +105,8 @@ Each tab is an independent session with its own editor, tree, log and document s
 | Paste | Ctrl+V |
 | Select all | Ctrl+A |
 | Find (with previous/next navigation) | Ctrl+F |
+| Find & Replace (case/regex options) | Ctrl+H |
+| Select matching tag pair | Ctrl+Shift+M |
 | Go to line | Ctrl+G |
 
 ### Settings
@@ -112,6 +114,9 @@ Each tab is an independent session with its own editor, tree, log and document s
   **English**, **Italiano**, **Español**, **Français**, **Deutsch** and
   **Português** immediately, without restarting. The choice is remembered; on
   first run the application follows your system language.
+- **Appearance** — Settings → Dark Theme switches the interface to a dark
+  stylesheet; View → Zoom In/Out (Ctrl + `+`/`-`, Ctrl+0 to reset) changes the
+  editor font size. Both choices are remembered.
 - **Updates** — at startup the application asks GitHub whether a newer release
   exists and, if so, shows its release notes with a button that opens the download
   page. It checks at most once a day, says nothing when there is nothing to say,
@@ -125,6 +130,9 @@ Each tab is an independent session with its own editor, tree, log and document s
 
 ### View
 - **Word wrap** — toggle in the View menu, remembered per tab
+- **Live validation** — optional toggle in the View menu: after a short pause
+  the Problems panel is refreshed against the selected schema, without
+  touching the log. Manual validation (Ctrl+E) fills the same panel.
 - **Encoding** — the encoding is detected when a file is opened, from its byte order
   mark or its XML declaration, so a Latin-1 invoice opens with its accents intact.
   The View menu can still reload the file as UTF-8, ISO-8859-1, UTF-16 or Windows-1252.
@@ -133,6 +141,7 @@ Each tab is an independent session with its own editor, tree, log and document s
 | Action | Shortcut |
 |--------|----------|
 | Pretty Print | Ctrl+P |
+| Minify | Ctrl+Shift+P |
 | Validate against XSD | Ctrl+E |
 | Set XSD folder | XML menu |
 | Load a single XSD | XML menu |
@@ -176,6 +185,28 @@ so imported schemas in subfolders stay discoverable. Remote imports (`http…`) 
 skipped with a warning, and a failed copy never blocks validation — the file you
 selected is used as-is in that case.
 
+**XML tools** (XML menu, all results open in a new tab or a dedicated dialog):
+- **XPath…** — evaluate an XPath expression against the current document
+  (prefixes declared in the document are recognised automatically).
+- **Compare with File…** — structural diff against another document:
+  added/removed elements, changed text and attributes; double-click jumps
+  to the first element in the current document.
+- **Batch Validate Folder…** — validate every `.xml` under a folder against
+  its matched schema, with a summary dialog and CSV export.
+- **Search in Files…** — recursive text search with clickable results.
+- **Generate Sample from XSD** and **Infer XSD from Document** — a minimal
+  valid example from a schema, or a draft schema inferred from a sample.
+- **Convert** — XML ↔ JSON and XML → CSV.
+- **Minify** (Ctrl+Shift+P) — the inverse of pretty print, preserving mixed
+  content, CDATA and `xml:space="preserve"`.
+
+Typing a `>` after a start tag inserts the matching closing tag; the tree's
+context menu copies a node's XPath or XML subtree, jumps to the next element
+with the same name, and expands/collapses the tree by level. Files changed
+on disk while open are reported instead of being silently overwritten, open
+tabs are restored at the next start, and modified documents keep a private
+draft under `~/.xmleditor/drafts` that can be restored after a crash.
+
 ### Indicators
 - **Asterisk in the tab title** (`* file.xml`) when there are unsaved changes
 - **Status bar** with current line:column, total lines, encoding and line ending
@@ -185,6 +216,9 @@ selected is used as-is in that case.
   scrolls to it, so the cursor lands on the tag you clicked rather than at the start
   of the line
 - **Click an XSD error** → jumps to the offending line in the editor
+- **Problems panel** — validation results as a clickable list next to the log
+- **External changes** — a file modified on disk while open is reported, with
+  a choice to reload or keep your version
 - **Last cursor position** is restored per file
 - **The tree follows your edits**, rebuilt shortly after you stop typing
 - **Saving is atomic** — the file is written beside the original and moved into place,

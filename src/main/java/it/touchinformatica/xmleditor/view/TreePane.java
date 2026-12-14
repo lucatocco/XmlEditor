@@ -13,7 +13,9 @@ import org.xml.sax.helpers.DefaultHandler;
 import javax.xml.parsers.SAXParser;
 import java.io.StringReader;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -29,6 +31,8 @@ public class TreePane extends VBox {
     private final Label title;
     private final TreeView<XmlNode> treeView;
     private Consumer<XmlNode> onNodeSelected;
+    private Consumer<String> onCopyXPath;
+    private Consumer<XmlNode> onCopySubtree;
     /** Scarta il risultato di un parsing più lento arrivato dopo uno più recente. */
     private final AtomicLong rebuildGeneration = new AtomicLong();
 
@@ -90,10 +94,118 @@ public class TreePane extends VBox {
     /** Ricarica i testi dopo un cambio di lingua. */
     public void applyLanguage() {
         title.setText(I18n.t("panel.tree"));
+        treeView.refresh();
     }
 
     public void setOnNodeSelected(Consumer<XmlNode> callback) {
         this.onNodeSelected = callback;
+    }
+
+    public void setOnCopyXPath(Consumer<String> callback) {
+        this.onCopyXPath = callback;
+    }
+
+    public void setOnCopySubtree(Consumer<XmlNode> callback) {
+        this.onCopySubtree = callback;
+    }
+
+    // ──────────────────────────────────────────────
+    // OPERAZIONI DAL MENU CONTESTUALE
+    // ──────────────────────────────────────────────
+
+    private ContextMenu buildContextMenu(TreeItem<XmlNode> item) {
+        MenuItem copyXPath = new MenuItem(I18n.t("tree.copyXPath"));
+        copyXPath.setOnAction(e -> {
+            if (onCopyXPath != null) onCopyXPath.accept(buildXPath(item));
+        });
+        MenuItem copySubtree = new MenuItem(I18n.t("tree.copySubtree"));
+        copySubtree.setOnAction(e -> {
+            if (onCopySubtree != null && item != null) onCopySubtree.accept(item.getValue());
+        });
+        MenuItem nextSame = new MenuItem(I18n.t("tree.nextSame"));
+        nextSame.setOnAction(e -> selectNextSameName(item));
+
+        ContextMenu menu = new ContextMenu(copyXPath, copySubtree,
+            new SeparatorMenuItem(), nextSame, new SeparatorMenuItem());
+        for (int level = 1; level <= 3; level++) {
+            int target = level;
+            MenuItem expand = new MenuItem(I18n.t("tree.expandLevel", target));
+            expand.setOnAction(e -> expandToDepth(target));
+            menu.getItems().add(expand);
+        }
+        MenuItem collapse = new MenuItem(I18n.t("tree.collapseAll"));
+        collapse.setOnAction(e -> collapseAll());
+        menu.getItems().addAll(new SeparatorMenuItem(), collapse);
+        return menu;
+    }
+
+    /** XPath del nodo a partire dagli antenati nell’albero (nomi locali, come nell’albero). */
+    static String buildXPath(TreeItem<XmlNode> item) {
+        if (item == null) return "/";
+        Deque<String> segments = new ArrayDeque<>();
+        TreeItem<XmlNode> current = item;
+        while (current != null) {
+            String tag = current.getValue().tag();
+            int index = 1;
+            int sameName = 1;
+            TreeItem<XmlNode> parent = current.getParent();
+            if (parent != null) {
+                sameName = 0;
+                index = 0;
+                for (TreeItem<XmlNode> sibling : parent.getChildren()) {
+                    if (sibling.getValue().tag().equals(tag)) {
+                        sameName++;
+                        if (sibling == current) index = sameName;
+                    }
+                }
+                if (sameName <= 1) index = 0;
+            }
+            segments.addFirst("/" + tag + (index > 0 ? "[" + index + "]" : ""));
+            current = parent;
+        }
+        return segments.isEmpty() ? "/" : String.join("", segments);
+    }
+
+    private void selectNextSameName(TreeItem<XmlNode> from) {
+        TreeItem<XmlNode> root = treeView.getRoot();
+        if (root == null || from == null || from.getValue() == null) return;
+        List<TreeItem<XmlNode>> all = new ArrayList<>();
+        flatten(root, all);
+        int start = all.indexOf(from);
+        if (start < 0) return;
+        String tag = from.getValue().tag();
+        for (int step = 1; step <= all.size(); step++) {
+            TreeItem<XmlNode> candidate = all.get((start + step) % all.size());
+            if (candidate.getValue().tag().equals(tag)) {
+                for (TreeItem<XmlNode> p = candidate.getParent(); p != null; p = p.getParent()) {
+                    p.setExpanded(true);
+                }
+                treeView.getSelectionModel().select(candidate);
+                int row = treeView.getRow(candidate);
+                if (row >= 0) treeView.scrollTo(row);
+                return;
+            }
+        }
+    }
+
+    private void flatten(TreeItem<XmlNode> item, List<TreeItem<XmlNode>> out) {
+        out.add(item);
+        for (TreeItem<XmlNode> child : item.getChildren()) flatten(child, out);
+    }
+
+    public void expandToDepth(int levels) {
+        if (treeView.getRoot() != null) expandToDepth(treeView.getRoot(), 0, levels);
+    }
+
+    private void expandToDepth(TreeItem<XmlNode> item, int depth, int levels) {
+        item.setExpanded(depth < levels);
+        for (TreeItem<XmlNode> child : item.getChildren()) {
+            expandToDepth(child, depth + 1, levels);
+        }
+    }
+
+    public void collapseAll() {
+        if (treeView.getRoot() != null) treeView.getRoot().setExpanded(false);
     }
 
     // ──────────────────────────────────────────────
@@ -177,14 +289,16 @@ public class TreePane extends VBox {
     // CELL RENDERER
     // ──────────────────────────────────────────────
 
-    private static class XmlTreeCell extends TreeCell<XmlNode> {
+    private class XmlTreeCell extends TreeCell<XmlNode> {
         @Override
         protected void updateItem(XmlNode item, boolean empty) {
             super.updateItem(item, empty);
             if (empty || item == null) {
                 setText(null);
                 setGraphic(null);
+                setContextMenu(null);
             } else {
+                setContextMenu(buildContextMenu(getTreeItem()));
                 javafx.scene.text.TextFlow flow = new javafx.scene.text.TextFlow();
 
                 javafx.scene.text.Text tagText = new javafx.scene.text.Text(item.tag());
