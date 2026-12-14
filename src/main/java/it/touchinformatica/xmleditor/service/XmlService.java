@@ -13,6 +13,10 @@ import org.xml.sax.SAXParseException;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 import javax.xml.transform.*;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
@@ -63,7 +67,14 @@ public class XmlService {
      * @return testo formattato
      * @throws Exception in caso di XML malformato
      */
+    /** Oltre questa dimensione il pretty print è in streaming: niente DOM in memoria. */
+    static final int STREAMING_PRETTY_THRESHOLD = 5_000_000;
+
     public String prettyPrint(String xmlText, Charset charset) throws Exception {
+        if (xmlText.length() > STREAMING_PRETTY_THRESHOLD) {
+            return prettyPrintStreaming(xmlText, charset);
+        }
+
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
         // DOCTYPE interno ammesso, entità e DTD esterni bloccati (XXE)
@@ -97,6 +108,246 @@ public class XmlService {
         // Dichiarazione scritta a mano: quella del Transformer riporterebbe
         // l'encoding dichiarato nel file di partenza, non quello di salvataggio.
         return xmlDeclaration(doc, charset) + "\n" + sw.toString().strip() + "\n";
+    }
+
+    private static final class StreamFrame {
+        final String qname;
+        final String startTag;      // "<nome attr=..." senza la '>' finale
+        final int depth;
+        final boolean preserve;     // xml:space="preserve" su questo elemento o un antenato
+        boolean mixed;
+        boolean hasLines;           // figli elemento/commento/PI già scritti su righe proprie
+        boolean startWritten;
+
+        StreamFrame(String qname, String startTag, int depth, boolean preserve) {
+            this.qname = qname;
+            this.startTag = startTag;
+            this.depth = depth;
+            this.preserve = preserve;
+        }
+    }
+
+    /**
+     * Pretty print in streaming per i documenti grandi: un solo passaggio
+     * StAX, nessuna costruzione del DOM. Il tag di apertura viene tenuto
+     * “in sospeso” finché l’evento successivo non dice se è vuoto
+     * (auto-chiusura), se contiene solo figli elemento (indentazione) o
+     * contenuto misto/CDATA/`xml:space` (testoverbatim, come nel DOM).
+     *
+     * @throws SAXParseException se il documento non è ben formato (stesso
+     *         contratto di {@link #prettyPrint(String, Charset)}, così
+     *         {@link #format} può ricadere sul formatter tollerante)
+     */
+    private String prettyPrintStreaming(String xmlText, Charset charset) throws Exception {
+        XMLInputFactory factory = XMLInputFactory.newInstance();
+        factory.setProperty(XMLInputFactory.IS_NAMESPACE_AWARE, true);
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, true);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        factory.setProperty(XMLInputFactory.IS_REPLACING_ENTITY_REFERENCES, false);
+        factory.setProperty(XMLInputFactory.IS_COALESCING, false);
+        try {
+            factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        } catch (IllegalArgumentException ignored) {
+            // Provider senza controllo accessi esterni: le entità restano comunque disattivate sopra.
+        }
+
+        int initialCapacity = (int) Math.min(Integer.MAX_VALUE - 8L,
+            xmlText.length() + xmlText.length() / 8L + 4096);
+        StringBuilder out = new StringBuilder(initialCapacity);
+        String version = "1.0";
+        boolean standalone = false;
+        java.util.Deque<StreamFrame> stack = new java.util.ArrayDeque<>();
+
+        XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(xmlText));
+        try {
+            while (reader.hasNext()) {
+                int event = reader.next();
+                switch (event) {
+                    case XMLStreamConstants.START_DOCUMENT -> {
+                        version = reader.getVersion() != null ? reader.getVersion() : "1.0";
+                        standalone = reader.isStandalone();
+                    }
+                    case XMLStreamConstants.START_ELEMENT -> {
+                        StreamFrame parent = stack.peek();
+                        if (parent != null && !parent.startWritten) {
+                            writeStartTag(out, stack, parent, false);
+                        }
+                        boolean preserve = (parent != null && parent.preserve)
+                            || "preserve".equals(reader.getAttributeValue("http://www.w3.org/XML/1998/namespace", "space"));
+                        String qname = qName(reader);
+                        StreamFrame frame = new StreamFrame(qname, startTagText(reader, qname),
+                            stack.size(), preserve);
+                        if (parent != null) parent.hasLines = true;
+                        stack.push(frame);
+                    }
+                    case XMLStreamConstants.END_ELEMENT -> {
+                        StreamFrame top = stack.peek();
+                        if (top == null) break;
+                        if (!top.startWritten) {
+                            writeStartTag(out, stack, top, true);
+                        } else if (!top.mixed && !top.preserve && top.hasLines) {
+                            out.append('\n').append(INDENT_UNIT.repeat(top.depth));
+                            out.append("</").append(top.qname).append('>');
+                        } else {
+                            out.append("</").append(top.qname).append('>');
+                        }
+                        stack.pop();
+                    }
+                    case XMLStreamConstants.CHARACTERS, XMLStreamConstants.SPACE -> {
+                        String text = reader.getText();
+                        StreamFrame top = stack.peek();
+                        if (top == null) break;
+                        boolean nonBlank = !text.isBlank();
+                        if (!nonBlank && !top.mixed && !top.preserve) break;   // solo indentazione vecchia
+                        if (!top.startWritten) writeStartTag(out, stack, top, false);
+                        if (nonBlank) top.mixed = true;
+                        out.append(escapeText(text));
+                    }
+                    case XMLStreamConstants.CDATA -> {
+                        StreamFrame top = stack.peek();
+                        if (top == null) break;
+                        if (!top.startWritten) writeStartTag(out, stack, top, false);
+                        top.mixed = true;
+                        out.append("<![CDATA[").append(reader.getText()).append("]]>");
+                    }
+                    case XMLStreamConstants.ENTITY_REFERENCE -> {
+                        StreamFrame top = stack.peek();
+                        if (top == null) break;
+                        if (!top.startWritten) writeStartTag(out, stack, top, false);
+                        top.mixed = true;
+                        out.append('&').append(reader.getLocalName()).append(';');
+                    }
+                    case XMLStreamConstants.COMMENT -> {
+                        String markup = "<!--" + reader.getText() + "-->";
+                        writeMarkupChild(out, stack, markup);
+                    }
+                    case XMLStreamConstants.PROCESSING_INSTRUCTION -> {
+                        String data = reader.getText();
+                        String markup = "<?" + reader.getPITarget()
+                            + (data == null || data.isBlank() ? "" : " " + data) + "?>";
+                        writeMarkupChild(out, stack, markup);
+                    }
+                    case XMLStreamConstants.DTD -> {
+                        String doctype = reader.getText();
+                        if (doctype != null && !doctype.isBlank()) {
+                            // Fuori dalla radice: prima del documento, su una riga propria.
+                            if (!out.isEmpty()) out.append('\n');
+                            out.append("<!DOCTYPE ").append(doctype.strip()).append('>');
+                        }
+                    }
+                    default -> { }
+                }
+            }
+        } catch (XMLStreamException e) {
+            var location = e.getLocation();
+            int line = location != null ? location.getLineNumber() : 0;
+            int col = location != null ? location.getColumnNumber() : 0;
+            throw new SAXParseException(String.valueOf(e.getMessage()), null, null,
+                Math.max(0, line), Math.max(0, col), e);
+        } finally {
+            try { reader.close(); } catch (XMLStreamException ignored) { }
+        }
+
+        String declaration = "<?xml version=\"" + version + "\" encoding=\"" + charset.name() + "\""
+            + (standalone ? " standalone=\"yes\"" : "") + "?>";
+        return declaration + "\n" + out.toString().strip() + "\n";
+    }
+
+    private void writeStartTag(StringBuilder out, java.util.Deque<StreamFrame> stack,
+                               StreamFrame frame, boolean selfClosing) {
+        // Il separatore si decide dal genitore (secondo in cima allo stack),
+        // il cui stato misto/preserve è noto a questo punto.
+        StreamFrame parent = parentOf(stack, frame);
+        if (parent != null) {
+            if (!parent.startWritten) writeStartTag(out, stack, parent, false);
+            if (!parent.mixed && !parent.preserve) {
+                out.append('\n').append(INDENT_UNIT.repeat(frame.depth));
+            }
+            parent.hasLines = true;
+        }
+        out.append(frame.startTag).append(selfClosing ? "/>" : ">");
+        frame.startWritten = true;
+    }
+
+    private static StreamFrame parentOf(java.util.Deque<StreamFrame> stack, StreamFrame frame) {
+        var it = stack.iterator();
+        while (it.hasNext()) {
+            StreamFrame current = it.next();
+            if (current == frame) return it.hasNext() ? it.next() : null;
+        }
+        return null;
+    }
+
+    private void writeMarkupChild(StringBuilder out, java.util.Deque<StreamFrame> stack, String markup) {
+        StreamFrame top = stack.peek();
+        if (top == null) {
+            if (!out.isEmpty()) out.append('\n');
+            out.append(markup);
+            return;
+        }
+        if (!top.startWritten) writeStartTag(out, stack, top, false);
+        if (!top.mixed && !top.preserve) {
+            out.append('\n').append(INDENT_UNIT.repeat(top.depth + 1));
+            top.hasLines = true;
+        }
+        out.append(markup);
+    }
+
+    private static String qName(XMLStreamReader reader) {
+        String prefix = reader.getPrefix();
+        String local = reader.getLocalName();
+        return prefix == null || prefix.isEmpty() ? local : prefix + ":" + local;
+    }
+
+    private static String startTagText(XMLStreamReader reader, String qname) {
+        StringBuilder sb = new StringBuilder("<").append(qname);
+        for (int i = 0; i < reader.getNamespaceCount(); i++) {
+            String prefix = reader.getNamespacePrefix(i);
+            String uri = reader.getNamespaceURI(i);
+            sb.append(' ');
+            if (prefix == null || prefix.isEmpty()) sb.append("xmlns");
+            else sb.append("xmlns:").append(prefix);
+            sb.append("=\"").append(escapeAttribute(uri)).append('"');
+        }
+        for (int i = 0; i < reader.getAttributeCount(); i++) {
+            String prefix = reader.getAttributePrefix(i);
+            String local = reader.getAttributeLocalName(i);
+            String name = prefix == null || prefix.isEmpty() ? local : prefix + ":" + local;
+            sb.append(' ').append(name).append("=\"")
+                .append(escapeAttribute(reader.getAttributeValue(i))).append('"');
+        }
+        return sb.toString();
+    }
+
+    private static String escapeText(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '&' -> sb.append("&amp;");
+                case '<' -> sb.append("&lt;");
+                case '>' -> sb.append("&gt;");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String escapeAttribute(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '&' -> sb.append("&amp;");
+                case '<' -> sb.append("&lt;");
+                case '"' -> sb.append("&quot;");
+                case '\n' -> sb.append("&#10;");
+                case '\r' -> sb.append("&#13;");
+                case '\t' -> sb.append("&#9;");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     /**

@@ -117,6 +117,38 @@ class XmlServiceTest {
         }
 
         @Test
+        @DisplayName("oltre la soglia il pretty print è in streaming e idempotente")
+        void largeDocumentIsStreamed() throws Exception {
+            StringBuilder sb = new StringBuilder("<root>");
+            for (int i = 0; i < 200_000; i++) {
+                sb.append("<item id=\"").append(i).append("\">value ").append(i).append("</item>");
+            }
+            sb.append("</root>");
+            String xml = sb.toString();
+            assertTrue(xml.length() > XmlService.STREAMING_PRETTY_THRESHOLD);
+
+            String first = service.prettyPrint(xml);
+            String second = service.prettyPrint(first);
+
+            assertEquals(first, second, "il pretty print in streaming non è idempotente");
+            assertTrue(first.contains("<item id=\"199999\">value 199999</item>"), "contenuto perso");
+            assertTrue(first.lines().mapToInt(String::length).max().orElse(0) < 1000,
+                "una riga è rimasta lunghissima");
+        }
+
+        @Test
+        @DisplayName("in streaming il contenuto misto resta intatto")
+        void largeMixedContentIsPreserved() throws Exception {
+            String xml = "<root>" + "<p>text <b>x</b> tail</p>".repeat(220_000) + "</root>";
+            assertTrue(xml.length() > XmlService.STREAMING_PRETTY_THRESHOLD);
+
+            String result = service.prettyPrint(xml);
+
+            assertTrue(result.contains("<p>text <b>x</b> tail</p>"),
+                "il contenuto misto è stato spezzato dall’indentazione");
+        }
+
+        @Test
         @DisplayName("un documento malformato solleva un'eccezione")
         void rejectsMalformedXml() {
             assertThrows(Exception.class, () -> service.prettyPrint("<r><a></r>"));
@@ -264,6 +296,23 @@ class XmlServiceTest {
             var result = assertDoesNotThrow(() -> format(xml));
 
             assertTrue(result.text().startsWith("<a>\n"), result.text().substring(0, 20));
+        }
+
+        @Test
+        @DisplayName("un documento grande malformato ricade nel formatter tollerante")
+        void largeMalformedFallsBackToLenient() throws Exception {
+            StringBuilder sb = new StringBuilder("<root>");
+            for (int i = 0; i < 400_000; i++) {
+                sb.append("<item>v").append(i).append("</item>");
+            }
+            sb.append("</roott>");
+            String xml = sb.toString();
+            assertTrue(xml.length() > XmlService.STREAMING_PRETTY_THRESHOLD);
+
+            var result = assertDoesNotThrow(() -> format(xml));
+
+            assertFalse(result.wellFormed());
+            assertTrue(result.text().contains("<item>v399999</item>"), "contenuto perso");
         }
     }
 

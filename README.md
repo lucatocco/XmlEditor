@@ -239,7 +239,9 @@ draft under `~/.xmleditor/drafts` that can be restored after a crash.
 - **Huge one-line files** — lines over ~8K characters are broken between tags
   on open (with a warning in the log; saving keeps the inserted breaks), and
   tree, draft autosave and live validation are disabled over 5 MB so a
-  minified 55 MB file stays editable instead of exhausting memory
+  minified 55 MB file stays editable instead of exhausting memory. Pretty
+  print over 5 MB is streamed (StAX) without building a DOM, so it works
+  within a few hundred MB of heap instead of running out of memory
 - **Last cursor position** is restored per file
 - **The tree follows your edits**, rebuilt shortly after you stop typing
 - **Saving is atomic** — the file is written beside the original and moved into place,
