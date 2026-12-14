@@ -291,6 +291,17 @@ jobs:
           tar -czf "$OUT/xmleditor-${VERSION}-linux-x64.tar.gz" -C target/app-image XmlEditor
           echo "Archivio: $(du -h "$OUT/xmleditor-${VERSION}-linux-x64.tar.gz" | cut -f1)"
 
+          # Bundle utente autonomo: app + installatore/disinstallatore.
+          # Il destinatario estrae e lancia ./install-user.sh, senza root ne' rete.
+          BUNDLE_NAME="xmleditor-${VERSION}-linux-x64"
+          BUNDLE_DIR="target/user-bundle/$BUNDLE_NAME"
+          mkdir -p "$BUNDLE_DIR"
+          cp -r target/app-image/XmlEditor "$BUNDLE_DIR/"
+          cp install/install-user.sh install/uninstall-user.sh install/README-USER.txt install/xmleditor.png "$BUNDLE_DIR/"
+          chmod +x "$BUNDLE_DIR/install-user.sh" "$BUNDLE_DIR/uninstall-user.sh"
+          tar -czf "$OUT/${BUNDLE_NAME}-user.tar.gz" -C target/user-bundle "$BUNDLE_NAME"
+          echo "Bundle utente: $(du -h "$OUT/${BUNDLE_NAME}-user.tar.gz" | cut -f1)"
+
       - name: Upload DEB e archivio
         uses: actions/upload-artifact@v4
         with:

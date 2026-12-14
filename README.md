@@ -56,14 +56,31 @@ and opens `.xml` and `.xsd` files on double click. The package is built on Ubunt
 22.04, so it installs on Ubuntu 22.04 and later, Debian 12 and Linux Mint 21/22.
 
 **Linux without root** — on a machine where you have no administrator rights,
-install under your home directory instead:
+download the self-contained user bundle (`xmleditor-<version>-linux-x64-user.tar.gz`)
+from the release, extract it anywhere and run its installer — no network and
+no administrator rights needed, everything goes under `~/.local`:
+
+```bash
+tar -xzf xmleditor-<version>-linux-x64-user.tar.gz
+cd xmleditor-<version>-linux-x64
+./install-user.sh                             # installs the bundled app
+./uninstall-user.sh                           # to remove it
+```
+
+From a source checkout the same script can also download the latest release,
+use an archive you already have, use an extracted folder, or build from
+source (JDK 21 + Maven):
 
 ```bash
 ./install/install-user.sh                     # downloads the latest release
 ./install/install-user.sh package.tar.gz      # or uses an archive you already have
+./install/install-user.sh /path/to/XmlEditor  # or an already-extracted app folder
 ./install/install-user.sh --build             # or builds from source (JDK 21 + Maven)
 ./install/uninstall-user.sh                   # to remove it
 ```
+
+Maintainers can build both Linux archives locally with
+`./install/build-user-package.sh` (no fakeroot needed).
 
 Everything goes under `~/.local` following the XDG conventions: the application in
 `~/.local/share/xmleditor`, a `xmleditor` command in `~/.local/bin`, and a menu entry

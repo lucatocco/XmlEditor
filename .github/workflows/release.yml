@@ -59,6 +59,9 @@ jobs:
           [ -n "$(ls dist/*.msi 2>/dev/null)" ]    || { echo "::error::MSI mancante"; exit 1; }
           [ -n "$(ls dist/*.deb 2>/dev/null)" ]    || { echo "::error::DEB mancante"; exit 1; }
           [ -n "$(ls dist/*.tar.gz 2>/dev/null)" ] || { echo "::error::Archivio Linux mancante"; exit 1; }
+          # Il bundle utente senza root deve essere sempre fra gli asset della Release
+          [ -n "$(ls dist/*-linux-x64-user.tar.gz 2>/dev/null)" ] \
+            || { echo "::error::Bundle utente Linux (*-user.tar.gz) mancante"; exit 1; }
 
           # Se la release esiste già (re-run del workflow) si aggiornano gli allegati
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then

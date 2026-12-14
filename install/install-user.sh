@@ -6,8 +6,10 @@
 #  secondo le convenzioni XDG. Pensato per macchine su cui non si ha root.
 #
 #  Uso:
+#    ./install-user.sh                          dal pacchetto utente estratto: installa l'app inclusa
 #    ./install/install-user.sh                  scarica l'ultima versione da GitHub
 #    ./install/install-user.sh pacchetto.tar.gz usa un archivio già scaricato
+#    ./install/install-user.sh /percorso/XmlEditor   usa una cartella già estratta
 #    ./install/install-user.sh --build          compila dai sorgenti (serve JDK 21+ e Maven)
 #
 #  Per rimuoverlo:  ./install/uninstall-user.sh
@@ -73,13 +75,36 @@ if [ "$SOURCE" = "--build" ]; then
         --dest "$TMP/image"
     IMAGE="$TMP/image/XmlEditor"
 
+elif [ -z "$SOURCE" ] && [ -x "$SCRIPT_DIR/XmlEditor/bin/XmlEditor" ]; then
+    # ── Pacchetto utente estratto: l'applicazione è accanto a questo script ──
+    IMAGE="$SCRIPT_DIR/XmlEditor"
+    info "Uso dell'applicazione inclusa nel pacchetto…"
+
+elif [ "$SOURCE" = "--from-bundle" ]; then
+    [ -x "$SCRIPT_DIR/XmlEditor/bin/XmlEditor" ] \
+        || error "Nessuna applicazione inclusa accanto a questo script ($SCRIPT_DIR/XmlEditor)"
+    IMAGE="$SCRIPT_DIR/XmlEditor"
+    info "Uso dell'applicazione inclusa nel pacchetto…"
+
+elif [ -n "$SOURCE" ] && [ -d "$SOURCE" ]; then
+    # ── Cartella già estratta indicata dall'utente ────────────
+    if [ -x "$SOURCE/bin/XmlEditor" ]; then
+        IMAGE="$SOURCE"
+    elif [ -x "$SOURCE/XmlEditor/bin/XmlEditor" ]; then
+        IMAGE="$SOURCE/XmlEditor"
+    else
+        error "Nessuna applicazione valida in $SOURCE (manca bin/XmlEditor)"
+    fi
+    info "Uso dell'applicazione in $IMAGE…"
+
 elif [ -n "$SOURCE" ]; then
     # ── Archivio indicato dall'utente ────────────────────────
     [ -f "$SOURCE" ] || error "Archivio non trovato: $SOURCE"
     info "Estrazione di $(basename "$SOURCE")…"
     mkdir -p "$TMP/image" && tar -xzf "$SOURCE" -C "$TMP/image"
-    IMAGE="$(find "$TMP/image" -maxdepth 2 -name bin -type d | head -1 | xargs dirname)"
-    [ -n "$IMAGE" ] || error "L'archivio non contiene un'applicazione valida"
+    LAUNCHER="$(find "$TMP/image" -maxdepth 5 -path '*/bin/XmlEditor' -type f | head -1)"
+    [ -n "$LAUNCHER" ] || error "L'archivio non contiene un'applicazione valida"
+    IMAGE="$(dirname "$(dirname "$LAUNCHER")")"
 
 else
     # ── Ultima versione pubblicata ───────────────────────────
@@ -117,13 +142,19 @@ LAUNCHER
 chmod +x "$BIN_DIR/$APP_ID"
 success "Comando ${APP_ID} creato in ${BIN_DIR}"
 
-# ── Icona e voce nel menu ────────────────────────────────────
+# ── Icona e voce nel menu Avvio/Applicazioni ─────────────────
 mkdir -p "$ICON_DIR" "$DESKTOP_DIR"
-if [ -f "$APP_DIR/lib/XmlEditor.png" ]; then
-    cp "$APP_DIR/lib/XmlEditor.png" "$ICON_DIR/${APP_ID}.png"
-elif [ -f "$PROJECT_DIR/install/xmleditor.png" ]; then
-    cp "$PROJECT_DIR/install/xmleditor.png" "$ICON_DIR/${APP_ID}.png"
-fi
+for ICON_SRC in \
+    "$APP_DIR/lib/XmlEditor.png" \
+    "$APP_DIR/XmlEditor.png" \
+    "$SCRIPT_DIR/xmleditor.png" \
+    "$SCRIPT_DIR/install/xmleditor.png" \
+    "$PROJECT_DIR/install/xmleditor.png"; do
+    if [ -f "$ICON_SRC" ]; then
+        cp "$ICON_SRC" "$ICON_DIR/${APP_ID}.png"
+        break
+    fi
+done
 
 cat > "$DESKTOP_DIR/${APP_ID}.desktop" <<DESKTOP
 [Desktop Entry]
@@ -141,9 +172,14 @@ MimeType=application/xml;application/xsd+xml;
 DESKTOP
 chmod 644 "$DESKTOP_DIR/${APP_ID}.desktop"
 
+# Associa i file XML/XSD a XmlEditor per il doppio click (best effort).
+if command -v xdg-mime >/dev/null; then
+    xdg-mime default "${APP_ID}.desktop" application/xml application/xsd+xml 2>/dev/null || true
+fi
+
 command -v update-desktop-database >/dev/null && update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
 command -v gtk-update-icon-cache   >/dev/null && gtk-update-icon-cache -f -t "${ICON_DIR%/512x512/apps}" 2>/dev/null || true
-success "Voce nel menu applicazioni creata"
+success "Collegamento nel menu Avvio/Applicazioni creato: $DESKTOP_DIR/${APP_ID}.desktop"
 
 # ── PATH ─────────────────────────────────────────────────────
 echo
