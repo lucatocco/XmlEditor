@@ -74,7 +74,8 @@ public class MainController {
     private final BiConsumer<Path, Integer> openFileAtLineInNewTab;
     private final XsdFolderManager     xsdFolderMgr;
 
-    /** Oltre questa dimensione l'albero si aggiorna solo su apertura e pretty print. */
+    /** Oltre questa dimensione albero, bozze e validazione live sono disattivati:
+     *  il layout di una riga sola da decine di MB alloca GB di array glifi. */
     private static final int MAX_LIVE_TREE_CHARS = 5_000_000;
 
     private final PauseTransition treeDebounce = new PauseTransition(Duration.millis(700));
@@ -322,7 +323,12 @@ public class MainController {
                 final boolean hadBom = raw.startsWith("\uFEFF");
                 String withoutBom = stripLeadingBom(raw);
                 String le = detectLineEnding(withoutBom);
-                String content = normalizeLineEndings(withoutBom);
+                String normalized = normalizeLineEndings(withoutBom);
+                // Righe lunghissime (file minificati da decine di MB): spezzare
+                // ai confini tra tag, altrimenti il layout dell'editor usa GB.
+                String content = EditorPane.hasLongLine(normalized)
+                    ? EditorPane.splitLongLines(normalized) : normalized;
+                final boolean longLinesSplit = !content.equals(normalized);
                 Platform.runLater(() -> {
                     if (disposed || token != openGeneration.get()) return;
                     if (!editorPane.getText().equals(baseline)) {
@@ -344,6 +350,7 @@ public class MainController {
                     statusBar.setStatus(I18n.t("log.opened", path.getFileName(), size, used.name(), le));
                     logPane.log(I18n.t("log.loaded", path, size, used.name(), le), "ok");
                     if (note != null) logPane.log(note, "warn");
+                    if (longLinesSplit) logPane.log(I18n.t("log.longLinesSplit"), "warn");
                     recentMgr.add(path);
                     refreshRecentMenu.accept(recentMgr.getRecentFiles());
                     rebuildTree(content);
@@ -388,6 +395,7 @@ public class MainController {
         Path target = getCurrentPath();
         if (target == null || !editorPane.isModified()) return;
         String content = editorPane.getText();
+        if (content.length() > MAX_LIVE_TREE_CHARS) return;   // niente bozze da decine di MB
         String encoding = editorPane.getEncoding();
         String lineEnding = editorPane.getLineEnding();
         long sourceModified = fileMtimeMillis(target);
@@ -403,6 +411,11 @@ public class MainController {
     /** Se esiste una bozza più nuova del file, propone di ripristinarla. */
     private void restoreDraftIfPresent(Path path, long token) {
         Thread.ofVirtual().start(() -> {
+            try {
+                if (Files.size(path) > MAX_LIVE_TREE_CHARS) return;
+            } catch (IOException e) {
+                return;
+            }
             var loaded = DraftStore.load(path);
             if (loaded.isEmpty()) return;
             DraftStore.Draft draft = loaded.get();
@@ -488,6 +501,10 @@ public class MainController {
             return;
         }
         String content = editorPane.getText();
+        if (content.length() > MAX_LIVE_TREE_CHARS) {
+            problemsPane.clear();
+            return;
+        }
         Thread.ofVirtual().start(() -> {
             XmlService.ValidationResult result;
             try {
@@ -1699,6 +1716,11 @@ public class MainController {
     // ──────────────────────────────────────────────
 
     private void rebuildTree(String xmlText) {
+        if (xmlText.length() > MAX_LIVE_TREE_CHARS) {
+            treePane.clear();
+            logPane.log(I18n.t("log.treeTooLarge"), "warn");
+            return;
+        }
         treePane.rebuildFrom(xmlText,
             () -> logPane.log(I18n.t("log.treeUnavailable"), "warn"));
     }

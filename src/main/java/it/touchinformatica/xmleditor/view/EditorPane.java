@@ -362,6 +362,113 @@ public class EditorPane extends StackPane {
         return Character.isLetter(c) || c == '_' || c == ':';
     }
 
+    // ── Righe lunghissime ─────────────────────────────
+
+    /** Oltre questa lunghezza una riga dell’editor diventa ingestibile per il layout. */
+    static final int LONG_LINE_LIMIT = 8192;
+
+    public static boolean hasLongLine(String text) {
+        int line = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n') line = 0;
+            else if (++line > LONG_LINE_LIMIT) return true;
+        }
+        return false;
+    }
+
+    private static final class SplitFrame {
+        final String name;
+        boolean hasText;
+        SplitFrame(String name) { this.name = name; }
+    }
+
+    /**
+     * Spezza le righe oltre `LONG_LINE_LIMIT` inserendo un a-capo tra tag
+     * consecutivi (`><`), solo quando il genitore non ha ancora testo non
+     * bianco: lì il whitespace è ignorabile e il documento resta equivalente.
+     * Commenti, CDATA, PI e valori tra virgolette non vengono spezzati.
+     * Se non serve alcun inserimento restituisce il testo originale.
+     */
+    public static String splitLongLines(String text) {
+        if (text == null || !hasLongLine(text)) return text;
+
+        StringBuilder out = new StringBuilder(text.length() + 1024);
+        Deque<SplitFrame> stack = new ArrayDeque<>();
+        int lineLen = 0;
+        int i = 0;
+        boolean changed = false;
+        int n = text.length();
+
+        while (i < n) {
+            int skipped = skipMarkup(text, i);
+            if (skipped > i) {
+                if (text.startsWith("<![CDATA[", i)) markParentText(stack);
+                out.append(text, i, skipped);
+                for (int k = i; k < skipped; k++) {
+                    lineLen = text.charAt(k) == '\n' ? 0 : lineLen + 1;
+                }
+                i = skipped;
+                continue;
+            }
+
+            char c = text.charAt(i);
+            if (c == '<' && i + 1 < n && (isNameStart(text.charAt(i + 1)) || text.charAt(i + 1) == '/')) {
+                TagInfo tag = parseTag(text, i);
+                if (tag == null) {
+                    out.append(c);
+                    i++;
+                    continue;
+                }
+                boolean overLimit = lineLen > LONG_LINE_LIMIT;
+                SplitFrame parent = parentAfter(tag, stack);
+
+                out.append(text, i, tag.end());
+                lineLen += tag.end() - i;
+
+                if (tag.endTag()) {
+                    popTo(stack, tag.name());
+                } else if (!tag.selfClosing()) {
+                    stack.push(new SplitFrame(tag.name()));
+                }
+
+                if (overLimit && parent != null && !parent.hasText
+                        && tag.end() < n && text.charAt(tag.end()) == '<') {
+                    out.append('\n');
+                    lineLen = 0;
+                    changed = true;
+                }
+                i = tag.end();
+                continue;
+            }
+
+            if (!Character.isWhitespace(c)) markParentText(stack);
+            out.append(c);
+            lineLen = c == '\n' ? 0 : lineLen + 1;
+            i++;
+        }
+        return changed ? out.toString() : text;
+    }
+
+    private static void markParentText(Deque<SplitFrame> stack) {
+        if (!stack.isEmpty()) stack.peek().hasText = true;
+    }
+
+    private static SplitFrame parentAfter(TagInfo tag, Deque<SplitFrame> stack) {
+        if (stack.isEmpty()) return null;
+        if (!tag.endTag()) return stack.peek();
+        var it = stack.iterator();
+        it.next();   // l’elemento che si sta chiudendo
+        return it.hasNext() ? it.next() : null;
+    }
+
+    private static void popTo(Deque<SplitFrame> stack, String name) {
+        while (!stack.isEmpty()) {
+            SplitFrame top = stack.pop();
+            if (top.name.equals(name)) return;
+        }
+    }
+
     // ── Word Wrap ──────────────────────────────────
 
     public void setWordWrap(boolean wrap) { codeArea.setWrapText(wrap); }
