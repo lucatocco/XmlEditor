@@ -159,7 +159,9 @@ class XmlServiceTest {
             service.prettyPrint(input, StandardCharsets.UTF_8, output, StandardCharsets.UTF_8,
                 () -> false);
 
-            assertEquals(service.prettyPrint(xml), Files.readString(output));
+            // Su Windows il percorso DOM può usare CRLF: il confronto è sul contenuto.
+            assertEquals(service.prettyPrint(xml).replace("\r\n", "\n").replace("\r", "\n"),
+                Files.readString(output).replace("\r\n", "\n").replace("\r", "\n"));
         }
 
         @Test
