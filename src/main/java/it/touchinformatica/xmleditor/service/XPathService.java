@@ -26,6 +26,10 @@ public final class XPathService {
     public record Result(String path, String value) {}
 
     public List<Result> evaluate(String xml, String expression) throws Exception {
+        if (xml.length() > XmlService.MAX_DOM_CHARS) {
+            throw new IllegalArgumentException(
+                "Document too large for DOM XPath evaluation (limit " + XmlService.MAX_DOM_CHARS + " chars)");
+        }
         Document doc = parse(xml);
 
         XPathFactory factory = XPathFactory.newInstance();

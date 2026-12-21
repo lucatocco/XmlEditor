@@ -26,6 +26,11 @@ public final class XmlDiffService {
     public record DiffEntry(Kind kind, String path, String detail, String tag) {}
 
     public List<DiffEntry> compare(String leftXml, String rightXml) throws Exception {
+        if (leftXml.length() > XmlService.MAX_DOM_CHARS
+                || rightXml.length() > XmlService.MAX_DOM_CHARS) {
+            throw new IllegalArgumentException(
+                "Document too large for DOM diff (limit " + XmlService.MAX_DOM_CHARS + " chars)");
+        }
         Element left = parse(leftXml).getDocumentElement();
         Element right = parse(rightXml).getDocumentElement();
         List<DiffEntry> out = new ArrayList<>();

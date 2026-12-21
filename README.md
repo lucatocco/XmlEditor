@@ -205,6 +205,9 @@ selected is used as-is in that case.
 **XML tools** (XML menu, all results open in a new tab or a dedicated dialog):
 - **XPath…** — evaluate an XPath expression against the current document
   (prefixes declared in the document are recognised automatically).
+- **XSLT Transform…** — run an `.xsl`/`.xslt` stylesheet (with optional
+  `name=value` parameters) over the current document; only local files are
+  loaded, remote includes are blocked.
 - **Compare with File…** — structural diff against another document:
   added/removed elements, changed text and attributes; double-click jumps
   to the first element in the current document.
@@ -241,7 +244,12 @@ draft under `~/.xmleditor/drafts` that can be restored after a crash.
   tree, draft autosave and live validation are disabled over 5 MB so a
   minified 55 MB file stays editable instead of exhausting memory. Pretty
   print over 5 MB is streamed (StAX) without building a DOM, so it works
-  within a few hundred MB of heap instead of running out of memory
+  within a few hundred MB of heap instead of running out of memory. Large
+  transforms run file-to-file via temporary files, compiled schemas are
+  cached (invalidated when the schema or an imported file changes), and
+  long-running operations can be cancelled from the status bar or with Esc;
+  DOM-based tools (XPath, diff, conversions, inference) refuse documents
+  over 5 MB instead of exhausting memory
 - **Last cursor position** is restored per file
 - **The tree follows your edits**, rebuilt shortly after you stop typing
 - **Saving is atomic** — the file is written beside the original and moved into place,

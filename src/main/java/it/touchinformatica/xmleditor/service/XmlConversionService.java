@@ -359,6 +359,10 @@ public final class XmlConversionService {
     // ──────────────────────────────────────────────
 
     private static Document parse(String xml) throws Exception {
+        if (xml.length() > XmlService.MAX_DOM_CHARS) {
+            throw new IllegalArgumentException(
+                "Document too large for DOM conversion (limit " + XmlService.MAX_DOM_CHARS + " chars)");
+        }
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
         SecureXmlParsing.harden(factory);

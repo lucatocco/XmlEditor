@@ -15,6 +15,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -146,6 +147,32 @@ class XmlServiceTest {
 
             assertTrue(result.contains("<p>text <b>x</b> tail</p>"),
                 "il contenuto misto è stato spezzato dall’indentazione");
+        }
+
+        @Test
+        @DisplayName("il pretty print da file a file coincide con quello in memoria")
+        void fileToFileMatchesStringVersion(@TempDir Path dir) throws Exception {
+            String xml = "<r><p>ciao <b>mondo</b></p><a x=\"1\">2</a><!--nota--></r>";
+            Path input = Files.writeString(dir.resolve("in.xml"), xml, StandardCharsets.UTF_8);
+            Path output = dir.resolve("out.xml");
+
+            service.prettyPrint(input, StandardCharsets.UTF_8, output, StandardCharsets.UTF_8,
+                () -> false);
+
+            assertEquals(service.prettyPrint(xml), Files.readString(output));
+        }
+
+        @Test
+        @DisplayName("annullando il pretty print da file l’output parziale viene rimosso")
+        void fileToFileCancellationRemovesOutput(@TempDir Path dir) throws Exception {
+            Path input = Files.writeString(dir.resolve("in.xml"), "<r><a>1</a></r>",
+                StandardCharsets.UTF_8);
+            Path output = dir.resolve("out.xml");
+
+            assertThrows(OperationCancelledException.class,
+                () -> service.prettyPrint(input, StandardCharsets.UTF_8, output,
+                    StandardCharsets.UTF_8, () -> true));
+            assertFalse(Files.exists(output), "il file di output parziale deve essere rimosso");
         }
 
         @Test
@@ -567,6 +594,56 @@ class XmlServiceTest {
             assertEquals(1, result.errors().size(), () -> "errori: " + result.errors());
             assertTrue(result.errors().get(0).fatal());
             assertTrue(result.errors().get(0).line() > 0);
+        }
+
+        @Test
+        @DisplayName("la cache dello schema si invalida se il file XSD cambia")
+        void schemaCacheInvalidatedOnMainSchemaChange(@TempDir Path dir) throws Exception {
+            Path xsd = writeSchema(dir);
+            assertTrue(service.validate("<nota><testo>ciao</testo></nota>", xsd).valid());
+
+            Files.writeString(xsd, """
+                <?xml version="1.0"?>
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="nota">
+                    <xs:complexType>
+                      <xs:sequence>
+                        <xs:element name="altro" type="xs:string"/>
+                      </xs:sequence>
+                    </xs:complexType>
+                  </xs:element>
+                </xs:schema>
+                """);
+            Files.setLastModifiedTime(xsd, FileTime.fromMillis(System.currentTimeMillis() + 120_000));
+
+            assertFalse(service.validate("<nota><testo>ciao</testo></nota>", xsd).valid(),
+                "la cache deve rileggere lo schema modificato");
+        }
+
+        @Test
+        @DisplayName("la cache si invalida anche se cambia uno schema importato")
+        void schemaCacheInvalidatedOnImportedSchemaChange(@TempDir Path dir) throws Exception {
+            Path wrapper = dir.resolve("PainSDDfh.xsd");
+            Files.writeString(wrapper, wrapperSchema("CustomerDirectDebitInitiationV04"));
+            Path iso = dir.resolve("iso.xsd");
+            Files.writeString(iso, isoSchema(ISO_TYPE));
+            assertTrue(service.validate(CUSTOM_NS_DOCUMENT, wrapper).valid());
+
+            Files.writeString(iso, isoSchema(ISO_TYPE.replace("xs:string", "xs:inesistente")));
+            Files.setLastModifiedTime(iso, FileTime.fromMillis(System.currentTimeMillis() + 120_000));
+
+            var result = service.validate(CUSTOM_NS_DOCUMENT, wrapper);
+            assertTrue(result.schemaBroken(), "la modifica all’import deve invalidare la cache");
+        }
+
+        @Test
+        @DisplayName("validate(Path, Path) legge il documento da file in streaming")
+        void validatesFromPath(@TempDir Path dir) throws Exception {
+            Path xsd = writeSchema(dir);
+            Path xml = Files.writeString(dir.resolve("doc.xml"),
+                "<nota><testo>ciao</testo></nota>");
+
+            assertTrue(service.validate(xml, xsd).valid());
         }
 
         @Test

@@ -1,16 +1,19 @@
 package it.touchinformatica.xmleditor.service;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
- * Ricerca testuale ricorsiva in una cartella: restituisce riga, colonna
- * e anteprima per ogni occorrenza, saltando file troppo grandi e
- * directory illeggibili invece di fallire.
+ * Ricerca testuale ricorsiva in una cartella: legge i file riga per riga
+ * (niente caricamento completo in memoria), restituisce riga, colonna
+ * e anteprima per ogni occorrenza, salta file troppo grandi e directory
+ * illeggibili invece di fallire.
  */
 public final class FileSearchService {
 
@@ -20,35 +23,28 @@ public final class FileSearchService {
     private static final int MAX_SNIPPET = 160;
 
     public List<Match> search(Path folder, String query, boolean caseSensitive, int maxMatches)
-            throws IOException {
+            throws IOException, OperationCancelledException {
+        return search(folder, query, caseSensitive, maxMatches, () -> false);
+    }
+
+    public List<Match> search(Path folder, String query, boolean caseSensitive, int maxMatches,
+                              BooleanSupplier cancelled)
+            throws IOException, OperationCancelledException {
         if (query == null || query.isBlank()) return List.of();
         if (!Files.isDirectory(folder)) throw new IOException("Not a directory: " + folder);
+        BooleanSupplier isCancelled = cancelled != null ? cancelled : () -> false;
 
         List<Match> results = new ArrayList<>();
         Files.walkFileTree(folder, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                if (isCancelled.getAsBoolean() || results.size() >= maxMatches) {
+                    return FileVisitResult.TERMINATE;
+                }
                 if (!attrs.isRegularFile() || attrs.size() > MAX_FILE_BYTES) {
                     return FileVisitResult.CONTINUE;
                 }
-                try {
-                    String text = new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
-                    String[] lines = text.split("\r\n|\r|\n", -1);
-                    for (int lineNo = 0; lineNo < lines.length && results.size() < maxMatches; lineNo++) {
-                        String line = lines[lineNo];
-                        int idx = 0;
-                        while (idx + query.length() <= line.length() && results.size() < maxMatches) {
-                            if (line.regionMatches(!caseSensitive, idx, query, 0, query.length())) {
-                                results.add(new Match(file, lineNo + 1, idx + 1, abbreviate(line.trim())));
-                                idx += Math.max(1, query.length());
-                            } else {
-                                idx++;
-                            }
-                        }
-                    }
-                } catch (IOException ignored) {
-                    // File sparito o illeggibile durante la scansione: si prosegue.
-                }
+                searchFile(file, query, caseSensitive, maxMatches, results, isCancelled);
                 return FileVisitResult.CONTINUE;
             }
 
@@ -57,7 +53,34 @@ public final class FileSearchService {
                 return FileVisitResult.CONTINUE;
             }
         });
+        if (isCancelled.getAsBoolean()) throw new OperationCancelledException();
         return List.copyOf(results);
+    }
+
+    private void searchFile(Path file, String query, boolean caseSensitive, int maxMatches,
+                            List<Match> results, BooleanSupplier cancelled) {
+        // ISO-8859-1 mappa i byte 1:1: gli offset in caratteri coincidono con
+        // quelli in byte, e i prologhi ASCII restano leggibili per qualunque
+        // encoding dichiarato (come nella versione precedente).
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.ISO_8859_1)) {
+            String line;
+            int lineNo = 0;
+            while ((line = reader.readLine()) != null && results.size() < maxMatches) {
+                lineNo++;
+                if (cancelled.getAsBoolean()) return;
+                int idx = 0;
+                while (idx + query.length() <= line.length() && results.size() < maxMatches) {
+                    if (line.regionMatches(!caseSensitive, idx, query, 0, query.length())) {
+                        results.add(new Match(file, lineNo, idx + 1, abbreviate(line.trim())));
+                        idx += Math.max(1, query.length());
+                    } else {
+                        idx++;
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            // File sparito o illeggibile durante la scansione: si prosegue.
+        }
     }
 
     private static String abbreviate(String text) {

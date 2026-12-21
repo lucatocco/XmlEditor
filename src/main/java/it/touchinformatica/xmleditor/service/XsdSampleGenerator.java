@@ -22,6 +22,10 @@ import java.util.*;
 public final class XsdSampleGenerator {
 
     public String generate(Path xsd) throws Exception {
+        if (Files.size(xsd) > XmlService.MAX_DOM_CHARS) {
+            throw new IOException("Schema too large for DOM sample generation (limit "
+                + XmlService.MAX_DOM_CHARS + " bytes)");
+        }
         Document schemaDoc = parseSchema(xsd);
         return new Generator(schemaDoc).generate();
     }

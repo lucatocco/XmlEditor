@@ -471,6 +471,8 @@ public class MainStage {
         MenuItem miValida     = menuItem(I18n.t("menu.xml.validate"), "Ctrl+E",  () -> withActive(s -> s.getController().validate()));
         MenuItem miXsdInfo    = menuItem(I18n.t("menu.xml.xsdFolderInfo"), null, this::showXsdFolderInfo);
         MenuItem miXPath      = menuItem(I18n.t("menu.xml.xPath"), null, () -> withActive(s -> s.getController().showXPathDialog()));
+        MenuItem miXslt       = menuItem(I18n.t("menu.xml.xslt"), null, () -> withActive(s -> s.getController().showXsltDialog()));
+        MenuItem miCancelOp   = menuItem(I18n.t("menu.xml.cancelOperation"), "Esc", () -> withActive(s -> s.getController().cancelRunningOperation()));
         MenuItem miDiff       = menuItem(I18n.t("menu.xml.diff"), null, () -> withActive(s -> s.getController().compareWithFile()));
         MenuItem miBatch      = menuItem(I18n.t("menu.xml.batchValidate"), null, () -> withActive(s -> s.getController().batchValidateFolder()));
         MenuItem miSearchFiles = menuItem(I18n.t("menu.xml.searchFiles"), null, () -> withActive(s -> s.getController().searchInFiles()));
@@ -492,9 +494,10 @@ public class MainStage {
             new SeparatorMenuItem(),
             miXsd, miValida, miBatch,
             new SeparatorMenuItem(),
-            miXPath, miDiff, miSearchFiles, miSample, miInfer,
+            miXPath, miXslt, miDiff, miSearchFiles, miSample, miInfer,
             new SeparatorMenuItem(),
-            menuConvert
+            menuConvert,
+            miCancelOp
         );
 
         MenuItem miUpdate = menuItem(I18n.t("menu.help.checkUpdates"), null, this::checkForUpdatesManually);
@@ -613,6 +616,7 @@ public class MainStage {
         // rincorrere ogni etichetta, e la scena resta la stessa.
         root.setTop(new VBox(buildMenuBar(), buildToolBar()));
         setupAccelerators();
+        statusBar.applyLanguage();
 
         for (Tab tab : tabPane.getTabs()) {
             if (tab.getUserData() instanceof EditorSession s) s.applyLanguage();
@@ -701,6 +705,7 @@ public class MainStage {
         acc.put(new KeyCodeCombination(KeyCode.DIGIT0, KeyCombination.CONTROL_DOWN),                        this::resetZoom);
         acc.put(new KeyCodeCombination(KeyCode.G, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().showGoToLine()));
         acc.put(new KeyCodeCombination(KeyCode.A, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getEditorPane().selectAll()));
+        acc.put(new KeyCodeCombination(KeyCode.ESCAPE),                                                     () -> withActive(s -> s.getController().cancelRunningOperation()));
         acc.put(new KeyCodeCombination(KeyCode.TAB, KeyCombination.CONTROL_DOWN),                           this::selectNextTab);
         acc.put(new KeyCodeCombination(KeyCode.TAB, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN),this::selectPrevTab);
     }

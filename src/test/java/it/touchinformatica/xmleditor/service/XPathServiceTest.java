@@ -34,6 +34,14 @@ class XPathServiceTest {
     }
 
     @Test
+    @DisplayName("oltre il limite DOM la valutazione viene rifiutata senza costruire il DOM")
+    void rejectsOversizedDocuments() {
+        String xml = "<r>" + "x".repeat(XmlService.MAX_DOM_CHARS + 1) + "</r>";
+
+        assertThrows(IllegalArgumentException.class, () -> xpath.evaluate(xml, "/r"));
+    }
+
+    @Test
     @DisplayName("le espressioni scalari restituiscono un unico risultato")
     void evaluatesScalars() throws Exception {
         var results = xpath.evaluate("<r><a/><a/></r>", "count(/r/a)");

@@ -2,10 +2,12 @@ package it.touchinformatica.xmleditor.controller;
 
 import it.touchinformatica.xmleditor.model.XmlDocument;
 import it.touchinformatica.xmleditor.service.FileSearchService;
+import it.touchinformatica.xmleditor.service.OperationCancelledException;
 import it.touchinformatica.xmleditor.service.XmlConversionService;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
 import it.touchinformatica.xmleditor.service.XPathService;
+import it.touchinformatica.xmleditor.service.XsltService;
 import it.touchinformatica.xmleditor.service.XsdInferenceService;
 import it.touchinformatica.xmleditor.service.XsdSampleGenerator;
 import it.touchinformatica.xmleditor.util.DraftStore;
@@ -49,8 +51,12 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.prefs.Preferences;
 
@@ -108,6 +114,8 @@ public class MainController {
     private final AtomicLong xsdInstallGeneration = new AtomicLong();
     /** Schema scelto mentre la sua copia nella cartella è ancora in corso. */
     private volatile Path pendingXsdPath;
+    /** Token dell’operazione lunga corrente (pretty print, batch, ricerca…): null se nessuna. */
+    private volatile AtomicBoolean runningOperationCancel;
     private volatile boolean disposed;
 
     private XmlDocument currentDoc;
@@ -180,6 +188,30 @@ public class MainController {
         return currentDoc != null ? currentDoc.getFilePath() : null;
     }
 
+    /** Registra un nuovo token di cancellazione e mostra il pulsante Annulla. */
+    private AtomicBoolean beginOperation() {
+        AtomicBoolean cancel = new AtomicBoolean(false);
+        runningOperationCancel = cancel;
+        statusBar.showCancel(this::cancelRunningOperation);
+        return cancel;
+    }
+
+    private void endOperation(AtomicBoolean cancel) {
+        if (runningOperationCancel == cancel) {
+            runningOperationCancel = null;
+            statusBar.hideCancel();
+        }
+    }
+
+    /** Annulla l’operazione lunga corrente di questa scheda, se presente. */
+    public void cancelRunningOperation() {
+        AtomicBoolean cancel = runningOperationCancel;
+        if (cancel != null && !cancel.get()) {
+            cancel.set(true);
+            logPane.log(I18n.t("log.operationCancelling"), "warn");
+        }
+    }
+
     private void copyToClipboard(String text) {
         ClipboardContent content = new ClipboardContent();
         content.putString(text);
@@ -207,6 +239,10 @@ public class MainController {
     /** Invalida i risultati in volo quando il tab viene chiuso. */
     public void dispose() {
         disposed = true;
+        AtomicBoolean cancel = runningOperationCancel;
+        if (cancel != null) cancel.set(true);
+        runningOperationCancel = null;
+        statusBar.hideCancel();
         openGeneration.incrementAndGet();
         xsdInstallGeneration.incrementAndGet();
         pendingXsdPath = null;
@@ -687,13 +723,45 @@ public class MainController {
     // PRETTY PRINT
     // ──────────────────────────────────────────────
 
+    /**
+     * Formatta per l’UI: sopra la soglia usa file temporanei e streaming
+     * (input/output su disco), sotto usa il percorso in memoria con fallback
+     * tollerante incorporato in `XmlService.format`.
+     */
+    private XmlService.FormatResult formatForUi(String content, Charset charset,
+                                                BooleanSupplier cancelled) throws Exception {
+        if (content.length() <= MAX_LIVE_TREE_CHARS) {
+            return xmlService.format(content, charset, cancelled);
+        }
+        Path input = null;
+        Path output = null;
+        try {
+            input = Files.createTempFile("xmleditor-pretty-in-", ".xml");
+            output = Files.createTempFile("xmleditor-pretty-out-", ".xml");
+            Files.writeString(input, content, charset);
+            xmlService.prettyPrint(input, charset, output, charset, cancelled);
+            return new XmlService.FormatResult(Files.readString(output, charset), null);
+        } catch (SAXParseException malformed) {
+            // Fallback tollerante (testo già in memoria): stesso contratto di format().
+            return xmlService.format(content, charset, cancelled);
+        } finally {
+            if (input != null) {
+                try { Files.deleteIfExists(input); } catch (IOException ignored) { }
+            }
+            if (output != null) {
+                try { Files.deleteIfExists(output); } catch (IOException ignored) { }
+            }
+        }
+    }
+
     public void prettyPrint() {
         String  content = editorPane.getText();
         Charset charset = editorPane.getCharset();
+        AtomicBoolean cancel = beginOperation();
         statusBar.setStatus(I18n.t("log.prettyPrinting"));
         Thread.ofVirtual().start(() -> {
             try {
-                XmlService.FormatResult result = xmlService.format(content, charset);
+                XmlService.FormatResult result = formatForUi(content, charset, cancel::get);
                 Platform.runLater(() -> {
                     if (disposed) return;
                     if (!editorPane.getText().equals(content)) {
@@ -719,6 +787,12 @@ public class MainController {
                     }
                     rebuildTree(result.text());
                 });
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.operationCancelled"), "warn");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
             } catch (Exception e) {
                 Platform.runLater(() -> {
                     if (disposed) return;
@@ -732,6 +806,8 @@ public class MainController {
                     logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
                     statusBar.setStatus(I18n.t("log.prettyPrintFailed"));
                 });
+            } finally {
+                endOperation(cancel);
             }
         });
     }
@@ -747,29 +823,49 @@ public class MainController {
     /** Applica una trasformazione in background e apre il risultato in una nuova scheda. */
     private void openTransformed(String input, TextTransform transform, String successKey) {
         if (disposed) return;
+        if (input.length() > MAX_LIVE_TREE_CHARS) {
+            logPane.log(I18n.t("log.toolTooLarge"), "warn");
+            statusBar.setStatus(I18n.t("status.ready"));
+            return;
+        }
+        AtomicBoolean cancel = beginOperation();
         Thread.ofVirtual().start(() -> {
             try {
                 String output = transform.apply(input);
+                if (cancel.get()) throw new OperationCancelledException();
                 Platform.runLater(() -> {
                     if (disposed) return;
                     if (openTextInNewTab != null) openTextInNewTab.accept(output);
                     logPane.log(I18n.t(successKey), "ok");
                 });
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(I18n.t("log.operationCancelled"), "warn");
+                });
             } catch (Exception e) {
                 Platform.runLater(() -> {
                     if (!disposed) logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
                 });
+            } finally {
+                endOperation(cancel);
             }
         });
     }
 
     public void minify() {
         String content = editorPane.getText();
+        if (content.length() > MAX_LIVE_TREE_CHARS) {
+            logPane.log(I18n.t("log.toolTooLarge"), "warn");
+            statusBar.setStatus(I18n.t("status.ready"));
+            return;
+        }
         Charset charset = editorPane.getCharset();
+        AtomicBoolean cancel = beginOperation();
         statusBar.setStatus(I18n.t("log.minifying"));
         Thread.ofVirtual().start(() -> {
             try {
                 String result = xmlService.minify(content, charset);
+                if (cancel.get()) throw new OperationCancelledException();
                 Platform.runLater(() -> {
                     if (disposed) return;
                     if (!editorPane.getText().equals(content)) {
@@ -782,12 +878,20 @@ public class MainController {
                     statusBar.setStatus(I18n.t("status.ready"));
                     rebuildTree(result);
                 });
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.operationCancelled"), "warn");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
             } catch (Exception e) {
                 Platform.runLater(() -> {
                     if (disposed) return;
                     logPane.log(I18n.t("log.minifyFailed", e.getMessage()), "error");
                     statusBar.setStatus(I18n.t("status.ready"));
                 });
+            } finally {
+                endOperation(cancel);
             }
         });
     }
@@ -835,6 +939,112 @@ public class MainController {
             text -> new XmlConversionService().xmlToCsv(text), "log.csvConverted");
     }
 
+    public void showXsltDialog() {
+        FileChooser fc = new FileChooser();
+        fc.setTitle(I18n.t("filechooser.loadXslt"));
+        fc.getExtensionFilters().addAll(
+            new FileChooser.ExtensionFilter(I18n.t("filter.xslt"), "*.xsl", "*.xslt"),
+            new FileChooser.ExtensionFilter(I18n.t("filter.allFiles"), "*.*"));
+        if (getCurrentPath() != null && getCurrentPath().getParent() != null) {
+            fc.setInitialDirectory(getCurrentPath().getParent().toFile());
+        }
+        java.io.File chosen = fc.showOpenDialog(owner());
+        if (chosen == null) return;
+        Path stylesheet = chosen.toPath();
+
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.initOwner(owner());
+        dialog.setTitle(I18n.t("xslt.title"));
+        dialog.setHeaderText(I18n.t("xslt.header", stylesheet.getFileName()));
+
+        TextArea paramsArea = new TextArea();
+        paramsArea.setPromptText(I18n.t("xslt.paramsPrompt"));
+        paramsArea.setPrefRowCount(4);
+        Label paramsLabel = new Label(I18n.t("xslt.params"));
+        Button btnRun = new Button(I18n.t("xslt.run"));
+        VBox content = new VBox(8, paramsLabel, paramsArea, btnRun);
+        dialog.getDialogPane().setContent(content);
+        dialog.getDialogPane().setPrefWidth(560);
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+
+        btnRun.setOnAction(e -> {
+            Map<String, String> params = new LinkedHashMap<>();
+            for (String rawLine : paramsArea.getText().split("\\R")) {
+                String line = rawLine.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int eq = line.indexOf('=');
+                String name = eq > 0 ? line.substring(0, eq).trim() : "";
+                if (eq < 0 || !name.matches("[A-Za-z_][A-Za-z0-9_.\\-]*")) {
+                    logPane.log(I18n.t("xslt.invalidParams", rawLine), "error");
+                    return;
+                }
+                params.put(name, line.substring(eq + 1));
+            }
+
+            String xml = editorPane.getText();
+            Charset charset = editorPane.getCharset();
+            AtomicBoolean cancel = beginOperation();
+            btnRun.setDisable(true);
+            statusBar.setStatus(I18n.t("log.xsltRunning"));
+            Thread.ofVirtual().start(() -> {
+                try {
+                    String output = runXslt(xml, charset, stylesheet, params, cancel::get);
+                    if (cancel.get()) throw new OperationCancelledException();
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        if (openTextInNewTab != null) openTextInNewTab.accept(output);
+                        logPane.log(I18n.t("xslt.done"), "ok");
+                        statusBar.setStatus(I18n.t("status.ready"));
+                        dialog.close();
+                    });
+                } catch (OperationCancelledException ex) {
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        logPane.log(I18n.t("log.operationCancelled"), "warn");
+                        statusBar.setStatus(I18n.t("status.ready"));
+                        btnRun.setDisable(false);
+                    });
+                } catch (Exception ex) {
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        logPane.log(I18n.t("xslt.failed", ex.getMessage()), "error");
+                        statusBar.setStatus(I18n.t("status.ready"));
+                        btnRun.setDisable(false);
+                    });
+                } finally {
+                    endOperation(cancel);
+                }
+            });
+        });
+        dialog.show();
+    }
+
+    private String runXslt(String xml, Charset charset, Path stylesheet,
+                           Map<String, String> params, BooleanSupplier cancelled) throws Exception {
+        XsltService service = new XsltService();
+        if (xml.length() <= MAX_LIVE_TREE_CHARS) {
+            return service.transform(xml, stylesheet, params, cancelled);
+        }
+        Path input = null;
+        Path output = null;
+        try {
+            input = Files.createTempFile("xmleditor-xslt-in-", ".xml");
+            output = Files.createTempFile("xmleditor-xslt-out-", ".xml");
+            Files.writeString(input, xml, charset);
+            service.transform(input, stylesheet, output, params, cancelled);
+            return Files.readString(output, StandardCharsets.UTF_8);
+        } catch (SAXParseException malformed) {
+            throw malformed;
+        } finally {
+            if (input != null) {
+                try { Files.deleteIfExists(input); } catch (IOException ignored) { }
+            }
+            if (output != null) {
+                try { Files.deleteIfExists(output); } catch (IOException ignored) { }
+            }
+        }
+    }
+
     public void showXPathDialog() {
         Dialog<Void> dialog = new Dialog<>();
         dialog.initOwner(owner());
@@ -859,6 +1069,11 @@ public class MainController {
             String query = expression.getText() == null ? "" : expression.getText().trim();
             if (query.isBlank()) return;
             String xml = editorPane.getText();
+            if (xml.length() > MAX_LIVE_TREE_CHARS) {
+                results.getItems().setAll(I18n.t("log.toolTooLarge"));
+                logPane.log(I18n.t("log.toolTooLarge"), "warn");
+                return;
+            }
             Thread.ofVirtual().start(() -> {
                 try {
                     var found = new XPathService().evaluate(xml, query);
@@ -895,6 +1110,11 @@ public class MainController {
     }
 
     public void compareWithFile() {
+        if (editorPane.getText().length() > MAX_LIVE_TREE_CHARS) {
+            logPane.log(I18n.t("log.toolTooLarge"), "warn");
+            statusBar.setStatus(I18n.t("status.ready"));
+            return;
+        }
         FileChooser fc = new FileChooser();
         fc.setTitle(I18n.t("filechooser.open"));
         fc.getExtensionFilters().addAll(
@@ -904,6 +1124,16 @@ public class MainController {
         if (file == null) return;
         Path other = file.toPath();
         String left = editorPane.getText();
+        try {
+            if (Files.size(other) > MAX_LIVE_TREE_CHARS) {
+                logPane.log(I18n.t("log.toolTooLarge"), "warn");
+                statusBar.setStatus(I18n.t("status.ready"));
+                return;
+            }
+        } catch (IOException e) {
+            logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+            return;
+        }
         statusBar.setStatus(I18n.t("log.loading", other.getFileName()));
         Thread.ofVirtual().start(() -> {
             try {
@@ -1003,6 +1233,7 @@ public class MainController {
         java.io.File dir = dc.showDialog(owner());
         if (dir == null) return;
         Path folder = dir.toPath();
+        AtomicBoolean cancel = beginOperation();
         statusBar.setStatus(I18n.t("log.batchRunning", folder.getFileName()));
 
         Thread.ofVirtual().start(() -> {
@@ -1025,14 +1256,30 @@ public class MainController {
                     }
                 });
                 files.sort(null);
-                for (Path file : files) {
-                    rows.add(batchValidateOne(file));
+                int total = files.size();
+                for (int i = 0; i < files.size(); i++) {
+                    if (cancel.get()) throw new OperationCancelledException();
+                    int done = i + 1;
+                    Platform.runLater(() -> {
+                        if (!disposed) statusBar.setStatus(
+                            I18n.t("log.batchProgress", done, total));
+                    });
+                    rows.add(batchValidateOne(files.get(i)));
                 }
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.operationCancelled"), "warn");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+                return;
             } catch (IOException e) {
                 Platform.runLater(() -> {
                     if (!disposed) logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
                 });
                 return;
+            } finally {
+                endOperation(cancel);
             }
             Platform.runLater(() -> {
                 if (!disposed) showBatchDialog(rows, folder);
@@ -1042,23 +1289,16 @@ public class MainController {
 
     private BatchRow batchValidateOne(Path file) {
         try {
-            Charset charset = detectCharset(file);
-            String raw;
-            try {
-                raw = Files.readString(file, charset);
-            } catch (CharacterCodingException e) {
-                raw = Files.readString(file, StandardCharsets.ISO_8859_1);
-            }
-            String text = normalizeLineEndings(stripLeadingBom(raw));
-            var root = detectDocumentRoot(text);
-            String hint = extractSchemaLocationFilename(text);
+            // Solo testata (root/hint) in memoria: il documento si valida da file.
+            var root = detectDocumentRoot(file);
+            String hint = extractSchemaLocationFilename(readHead(file, 8192));
             var match = xsdFolderMgr.findSchemaFor(root, file.getFileName().toString(), hint);
             if (match.isEmpty()) {
                 return new BatchRow(file, I18n.t("batch.noSchema"), null,
                     I18n.t("log.noSchema"), 0);
             }
             Path schema = match.get().path();
-            var result = xmlService.validate(text, schema);
+            var result = xmlService.validate(file, schema);
             if (result.valid()) {
                 return new BatchRow(file, I18n.t("batch.valid"), schema, "", 0);
             }
@@ -1170,16 +1410,23 @@ public class MainController {
 
         Path folder = dir.toPath();
         String query = queryOpt.get();
+        AtomicBoolean cancel = beginOperation();
         Thread.ofVirtual().start(() -> {
             try {
-                var matches = new FileSearchService().search(folder, query, false, 500);
+                var matches = new FileSearchService().search(folder, query, false, 500, cancel::get);
                 Platform.runLater(() -> {
                     if (!disposed) showFileSearchDialog(matches, folder);
+                });
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(I18n.t("log.operationCancelled"), "warn");
                 });
             } catch (IOException e) {
                 Platform.runLater(() -> {
                     if (!disposed) logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
                 });
+            } finally {
+                endOperation(cancel);
             }
         });
     }
@@ -1474,6 +1721,42 @@ public class MainController {
             // documento non ben formato: si prosegue senza radice
         }
         return found[0];
+    }
+
+    /** Come sopra, ma leggendo il file in streaming e fermandosi alla radice. */
+    private static XsdFolderManager.DocumentRoot detectDocumentRoot(Path path) {
+        final XsdFolderManager.DocumentRoot[] found = new XsdFolderManager.DocumentRoot[1];
+        class Stop extends SAXException { }
+
+        try (InputStream in = Files.newInputStream(path)) {
+            InputSource source = new InputSource(in);
+            source.setSystemId(path.toUri().toString());
+            SecureXmlParsing.newSecureSAXParser().parse(source,
+                new DefaultHandler() {
+                    @Override
+                    public void startElement(String uri, String localName, String qName, Attributes atts)
+                            throws SAXException {
+                        String name = (localName != null && !localName.isEmpty()) ? localName : qName;
+                        found[0] = new XsdFolderManager.DocumentRoot(name, uri);
+                        throw new Stop();
+                    }
+                });
+        } catch (Stop e) {
+            // atteso: la radice è stata letta
+        } catch (Exception e) {
+            // documento non leggibile: si prosegue senza radice
+        }
+        return found[0];
+    }
+
+    /** Prime `maxBytes` del file decodificate 1:1 (prologo ASCII), per gli hint di schema. */
+    private static String readHead(Path path, int maxBytes) {
+        try (InputStream in = Files.newInputStream(path)) {
+            byte[] buffer = in.readNBytes(maxBytes);
+            return new String(buffer, StandardCharsets.ISO_8859_1);
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     /**

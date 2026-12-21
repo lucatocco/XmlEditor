@@ -20,6 +20,10 @@ import java.util.regex.Pattern;
 public final class XsdInferenceService {
 
     public String infer(String xml) throws Exception {
+        if (xml.length() > XmlService.MAX_DOM_CHARS) {
+            throw new IllegalArgumentException(
+                "Document too large for DOM schema inference (limit " + XmlService.MAX_DOM_CHARS + " chars)");
+        }
         Element root = parse(xml).getDocumentElement();
         NodeInfo rootInfo = analyze(root);
         String targetNs = root.getNamespaceURI();

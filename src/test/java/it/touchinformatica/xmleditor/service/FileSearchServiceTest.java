@@ -30,6 +30,15 @@ class FileSearchServiceTest {
     }
 
     @Test
+    @DisplayName("un token già annullato interrompe la ricerca")
+    void cancellationStopsSearch(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("a.xml"), "hello");
+
+        assertThrows(OperationCancelledException.class,
+            () -> search.search(dir, "hello", false, 10, () -> true));
+    }
+
+    @Test
     @DisplayName("il limite massimo di risultati viene rispettato")
     void respectsMaxMatches(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve("a.xml"), "x x x x x");

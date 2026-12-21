@@ -5,6 +5,8 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
+import org.w3c.dom.ls.LSInput;
+import org.w3c.dom.ls.LSResourceResolver;
 import org.xml.sax.ErrorHandler;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
@@ -28,9 +30,16 @@ import java.io.*;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * Servizio per operazioni XML: pretty print e validazione XSD.
@@ -67,12 +76,23 @@ public class XmlService {
      * @return testo formattato
      * @throws Exception in caso di XML malformato
      */
+    /** Oltre questa dimensione i servizi basati su DOM rifiutano il documento. */
+    public static final int MAX_DOM_CHARS = 5_000_000;
+
     /** Oltre questa dimensione il pretty print è in streaming: niente DOM in memoria. */
-    static final int STREAMING_PRETTY_THRESHOLD = 5_000_000;
+    static final int STREAMING_PRETTY_THRESHOLD = MAX_DOM_CHARS;
 
     public String prettyPrint(String xmlText, Charset charset) throws Exception {
+        return prettyPrint(xmlText, charset, () -> false);
+    }
+
+    public String prettyPrint(String xmlText, Charset charset, BooleanSupplier cancelled)
+            throws Exception {
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            throw new OperationCancelledException();
+        }
         if (xmlText.length() > STREAMING_PRETTY_THRESHOLD) {
-            return prettyPrintStreaming(xmlText, charset);
+            return prettyPrintStreaming(xmlText, charset, cancelled);
         }
 
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
@@ -138,7 +158,59 @@ public class XmlService {
      *         contratto di {@link #prettyPrint(String, Charset)}, così
      *         {@link #format} può ricadere sul formatter tollerante)
      */
-    private String prettyPrintStreaming(String xmlText, Charset charset) throws Exception {
+    /** Sink di testo per lo streaming: memoria (String) oppure file, senza altro. */
+    private static final class TextOut {
+        private final Appendable target;
+        private boolean empty = true;
+        private char lastChar;
+
+        private TextOut(Appendable target) {
+            this.target = target;
+        }
+
+        static TextOut memory(int capacity) {
+            return new TextOut(new StringBuilder(capacity));
+        }
+
+        static TextOut writer(BufferedWriter writer) {
+            return new TextOut(writer);
+        }
+
+        TextOut append(String s) {
+            try {
+                target.append(s);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            if (!s.isEmpty()) {
+                empty = false;
+                lastChar = s.charAt(s.length() - 1);
+            }
+            return this;
+        }
+
+        TextOut append(char c) {
+            return append(String.valueOf(c));
+        }
+
+        TextOut append(CharSequence csq) {
+            return append(csq.toString());
+        }
+
+        boolean isEmpty() {
+            return empty;
+        }
+
+        boolean endsWithNewline() {
+            return lastChar == '\n';
+        }
+
+        @Override public String toString() {
+            return target.toString();
+        }
+    }
+
+    private static XMLInputFactory newStreamingFactory() throws XMLStreamException {
         XMLInputFactory factory = XMLInputFactory.newInstance();
         factory.setProperty(XMLInputFactory.IS_NAMESPACE_AWARE, true);
         factory.setProperty(XMLInputFactory.SUPPORT_DTD, true);
@@ -150,22 +222,99 @@ public class XmlService {
         } catch (IllegalArgumentException ignored) {
             // Provider senza controllo accessi esterni: le entità restano comunque disattivate sopra.
         }
+        return factory;
+    }
 
+    private String prettyPrintStreaming(String xmlText, Charset charset) throws Exception {
+        return prettyPrintStreaming(xmlText, charset, () -> false);
+    }
+
+    private String prettyPrintStreaming(String xmlText, Charset charset, BooleanSupplier cancelled)
+            throws Exception {
         int initialCapacity = (int) Math.min(Integer.MAX_VALUE - 8L,
             xmlText.length() + xmlText.length() / 8L + 4096);
-        StringBuilder out = new StringBuilder(initialCapacity);
-        String version = "1.0";
-        boolean standalone = false;
-        java.util.Deque<StreamFrame> stack = new java.util.ArrayDeque<>();
+        TextOut out = TextOut.memory(initialCapacity);
+        XMLStreamReader reader = newStreamingFactory().createXMLStreamReader(new StringReader(xmlText));
+        try {
+            streamPrettyPrint(reader, out, charset, cancelled);
+        } finally {
+            try { reader.close(); } catch (XMLStreamException ignored) { }
+        }
+        return out.toString();
+    }
 
-        XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(xmlText));
+    /**
+     * Pretty print da file a file in streaming: input e output restano su
+     * disco, in memoria c’è solo lo stack degli elementi aperti. In caso di
+     * errore o annullamento il file di output parziale viene rimosso.
+     */
+    public void prettyPrint(Path input, Charset inputCharset, Path output, Charset outputCharset,
+                            BooleanSupplier cancelled) throws Exception {
+        Objects.requireNonNull(input, "input");
+        Objects.requireNonNull(output, "output");
+        Path inAbs = input.toAbsolutePath().normalize();
+        Path outAbs = output.toAbsolutePath().normalize();
+        if (inAbs.equals(outAbs)) {
+            throw new IllegalArgumentException("Input and output must be different files");
+        }
+        if (outAbs.getParent() != null) Files.createDirectories(outAbs.getParent());
+
+        XMLStreamReader reader = null;
+        BufferedWriter writer = null;
+        boolean completed = false;
+        try {
+            try {
+                reader = newStreamingFactory().createXMLStreamReader(
+                    Files.newBufferedReader(input, inputCharset));
+                writer = Files.newBufferedWriter(output, outputCharset);
+                streamPrettyPrint(reader, TextOut.writer(writer), outputCharset, cancelled);
+                writer.flush();
+                completed = true;
+            } finally {
+                if (reader != null) {
+                    try { reader.close(); } catch (XMLStreamException ignored) { }
+                }
+                if (writer != null) {
+                    try { writer.close(); } catch (IOException ignored) { }
+                }
+            }
+        } catch (Exception e) {
+            if (!completed) {
+                try { Files.deleteIfExists(output); } catch (IOException ignored) { }
+            }
+            throw e;
+        }
+    }
+
+    private void streamPrettyPrint(XMLStreamReader reader, TextOut out, Charset charset,
+                                   BooleanSupplier cancelled) throws Exception {
+        BooleanSupplier isCancelled = cancelled != null ? cancelled : () -> false;
+        if (isCancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+            throw new OperationCancelledException();
+        }
+        java.util.Deque<StreamFrame> stack = new java.util.ArrayDeque<>();
+        long eventCount = 0;
+
+        // Lo stato iniziale del reader è START_DOCUMENT: il primo next() lo salterebbe.
+        if (reader.getEventType() == XMLStreamConstants.START_DOCUMENT) {
+            String version = reader.getVersion() != null ? reader.getVersion() : "1.0";
+            boolean standalone = reader.isStandalone();
+            out.append("<?xml version=\"").append(version)
+                .append("\" encoding=\"").append(charset.name()).append('"')
+                .append(standalone ? " standalone=\"yes\"" : "")
+                .append("?>");
+        }
+
         try {
             while (reader.hasNext()) {
+                if ((++eventCount & 0x3FF) == 0
+                        && (isCancelled.getAsBoolean() || Thread.currentThread().isInterrupted())) {
+                    throw new OperationCancelledException();
+                }
                 int event = reader.next();
                 switch (event) {
                     case XMLStreamConstants.START_DOCUMENT -> {
-                        version = reader.getVersion() != null ? reader.getVersion() : "1.0";
-                        standalone = reader.isStandalone();
+                        // Già gestito dallo stato iniziale qui sopra.
                     }
                     case XMLStreamConstants.START_ELEMENT -> {
                         StreamFrame parent = stack.peek();
@@ -244,16 +393,14 @@ public class XmlService {
             int col = location != null ? location.getColumnNumber() : 0;
             throw new SAXParseException(String.valueOf(e.getMessage()), null, null,
                 Math.max(0, line), Math.max(0, col), e);
-        } finally {
-            try { reader.close(); } catch (XMLStreamException ignored) { }
         }
-
-        String declaration = "<?xml version=\"" + version + "\" encoding=\"" + charset.name() + "\""
-            + (standalone ? " standalone=\"yes\"" : "") + "?>";
-        return declaration + "\n" + out.toString().strip() + "\n";
+        if (isCancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+            throw new OperationCancelledException();
+        }
+        out.append('\n');
     }
 
-    private void writeStartTag(StringBuilder out, java.util.Deque<StreamFrame> stack,
+    private void writeStartTag(TextOut out, java.util.Deque<StreamFrame> stack,
                                StreamFrame frame, boolean selfClosing) {
         // Il separatore si decide dal genitore (secondo in cima allo stack),
         // il cui stato misto/preserve è noto a questo punto.
@@ -264,6 +411,8 @@ public class XmlService {
                 out.append('\n').append(INDENT_UNIT.repeat(frame.depth));
             }
             parent.hasLines = true;
+        } else if (!out.isEmpty() && !out.endsWithNewline()) {
+            out.append('\n');   // radice subito dopo dichiarazione/DOCTYPE/commenti prologo
         }
         out.append(frame.startTag).append(selfClosing ? "/>" : ">");
         frame.startWritten = true;
@@ -278,7 +427,7 @@ public class XmlService {
         return null;
     }
 
-    private void writeMarkupChild(StringBuilder out, java.util.Deque<StreamFrame> stack, String markup) {
+    private void writeMarkupChild(TextOut out, java.util.Deque<StreamFrame> stack, String markup) {
         StreamFrame top = stack.peek();
         if (top == null) {
             if (!out.isEmpty()) out.append('\n');
@@ -373,14 +522,19 @@ public class XmlService {
      * @throws Exception per problemi che non dipendono dal documento
      */
     public FormatResult format(String xmlText, Charset charset) throws Exception {
+        return format(xmlText, charset, () -> false);
+    }
+
+    public FormatResult format(String xmlText, Charset charset, BooleanSupplier cancelled)
+            throws Exception {
         try {
-            return new FormatResult(prettyPrint(xmlText, charset), null);
+            return new FormatResult(prettyPrint(xmlText, charset, cancelled), null);
         } catch (SAXParseException malformed) {
             String text = LenientXmlFormatter.format(xmlText);
             try {
                 // A volte bastava sistemare gli spazi: righe vuote prima della
                 // dichiarazione XML, per esempio
-                return new FormatResult(prettyPrint(text, charset), null);
+                return new FormatResult(prettyPrint(text, charset, cancelled), null);
             } catch (SAXParseException stillMalformed) {
                 // Questo errore, a differenza del primo, ha la posizione nel testo nuovo
                 return new FormatResult(text, stillMalformed);
@@ -541,24 +695,92 @@ public class XmlService {
         }
     }
 
-    /**
-     * Valida il testo XML contro lo schema XSD fornito.
-     *
-     * <p>Prima si compila lo schema raccogliendone tutti i problemi, compresi gli
-     * avvisi: un {@code xs:import} di un file che non c'è è solo un avviso, ma è
-     * la causa dei «tipo non risolto» che seguono e senza di esso quegli errori
-     * sono incomprensibili. Se lo schema ha errori il documento non viene
-     * validato: il risultato contro uno schema incompleto non avrebbe senso.</p>
-     *
-     * @param xmlText   testo XML da validare
-     * @param xsdPath   path del file .xsd
-     * @return ValidationResult con lista errori
-     */
-    public ValidationResult validate(String xmlText, Path xsdPath) {
-        String xsdName = xsdPath.getFileName() != null
-            ? xsdPath.getFileName().toString() : xsdPath.toString();
+    // ── Cache degli schemi compilati ───────────────────
 
-        // 1. Compilazione dello schema
+    private record CachedSchema(Schema schema, List<ValidationError> warnings,
+                                Map<Path, String> stamps) {}
+
+    private record CompiledSchema(Schema schema, List<ValidationError> problems,
+                                  Map<Path, String> stamps) {}
+
+    private static final Map<Path, CachedSchema> SCHEMA_CACHE = new ConcurrentHashMap<>();
+
+    /** Svuota la cache degli schemi compilati (usato anche dai test). */
+    public static void clearSchemaCache() {
+        SCHEMA_CACHE.clear();
+    }
+
+    private static String fileStamp(Path path) {
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            return attrs.size() + ":" + attrs.lastModifiedTime().toMillis();
+        } catch (IOException e) {
+            return "missing";
+        }
+    }
+
+    private static boolean stampsCurrent(Map<Path, String> stamps) {
+        for (Map.Entry<Path, String> e : stamps.entrySet()) {
+            if (!fileStamp(e.getKey()).equals(e.getValue())) return false;
+        }
+        return true;
+    }
+
+    private static Path resolveDependency(String systemId, String baseURI) {
+        if (systemId == null || systemId.isBlank()) return null;
+        try {
+            URI sys = URI.create(systemId);
+            if (!sys.isAbsolute() && baseURI != null && !baseURI.isBlank()) {
+                try {
+                    sys = URI.create(baseURI).resolve(sys);
+                } catch (IllegalArgumentException ignored) { }
+            }
+            String scheme = sys.getScheme();
+            if (scheme == null || "file".equalsIgnoreCase(scheme)) {
+                return Path.of(sys).toAbsolutePath().normalize();
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Registra ogni import/include risolto durante la compilazione, per invalidare la cache. */
+    private static final class RecordingResolver implements LSResourceResolver {
+        private final Map<Path, String> stamps;
+
+        RecordingResolver(Map<Path, String> stamps) {
+            this.stamps = stamps;
+        }
+
+        @Override
+        public LSInput resolveResource(String type, String namespaceURI, String publicId,
+                                       String systemId, String baseURI) {
+            Path resolved = resolveDependency(systemId, baseURI);
+            if (resolved != null) stamps.putIfAbsent(resolved, fileStamp(resolved));
+            return null;   // lascia risolvere il provider (file locali, come prima)
+        }
+    }
+
+    private CompiledSchema compileSchemaCached(Path xsdPath, String xsdName) {
+        Path key = xsdPath.toAbsolutePath().normalize();
+        CachedSchema cached = SCHEMA_CACHE.get(key);
+        if (cached != null && stampsCurrent(cached.stamps())) {
+            return new CompiledSchema(cached.schema(), cached.warnings(), cached.stamps());
+        }
+        CompiledSchema compiled = compileSchema(xsdPath, xsdName);
+        if (compiled.schema() != null) {
+            SCHEMA_CACHE.put(key, new CachedSchema(compiled.schema(),
+                List.copyOf(compiled.problems()), Map.copyOf(compiled.stamps())));
+        }
+        return compiled;
+    }
+
+    private CompiledSchema compileSchema(Path xsdPath, String xsdName) {
+        Path main = xsdPath.toAbsolutePath().normalize();
+        Map<Path, String> stamps = new LinkedHashMap<>();
+        stamps.put(main, fileStamp(main));
+
         List<ValidationError> schemaProblems = new ArrayList<>();
         Schema schema;
         try {
@@ -568,6 +790,7 @@ public class XmlService {
             schemaFactory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
             schemaFactory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
             schemaFactory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "file");
+            schemaFactory.setResourceResolver(new RecordingResolver(stamps));
             try {
                 schemaFactory.setProperty(SecureXmlParsing.JAXP_MAX_ELEMENT_DEPTH,
                     SecureXmlParsing.MAX_ELEMENT_DEPTH);
@@ -596,14 +819,65 @@ public class XmlService {
             if (schemaProblems.stream().noneMatch(ValidationError::fatal)) {
                 schemaProblems.add(new ValidationError(0, 0, e.getMessage(), Severity.FATAL, xsdName));
             }
-            return new ValidationResult(false, schemaProblems);
+            return new CompiledSchema(null, List.copyOf(schemaProblems), Map.copyOf(stamps));
         }
         if (schemaProblems.stream().anyMatch(ValidationError::fatal)) {
-            return new ValidationResult(false, schemaProblems);
+            return new CompiledSchema(null, List.copyOf(schemaProblems), Map.copyOf(stamps));
         }
+        return new CompiledSchema(schema, List.copyOf(schemaProblems), Map.copyOf(stamps));
+    }
 
-        // 2. Validazione del documento: raccoglie tutti gli errori senza fermarsi al primo
-        List<ValidationError> errors = new ArrayList<>();
+    private static String xsdNameOf(Path xsdPath) {
+        return xsdPath.getFileName() != null
+            ? xsdPath.getFileName().toString() : xsdPath.toString();
+    }
+
+    /**
+     * Valida il testo XML contro lo schema XSD fornito.
+     *
+     * <p>Prima si compila lo schema raccogliendone tutti i problemi, compresi gli
+     * avvisi: un {@code xs:import} di un file che non c'è è solo un avviso, ma è
+     * la causa dei «tipo non risolto» che seguono e senza di esso quegli errori
+     * sono incomprensibili. Se lo schema ha errori il documento non viene
+     * validato: il risultato contro uno schema incompleto non avrebbe senso.</p>
+     *
+     * @param xmlText   testo XML da validare
+     * @param xsdPath   path del file .xsd
+     * @return ValidationResult con lista errori
+     */
+    public ValidationResult validate(String xmlText, Path xsdPath) {
+        CompiledSchema compiled = compileSchemaCached(xsdPath, xsdNameOf(xsdPath));
+        if (compiled.schema() == null) {
+            return new ValidationResult(false, compiled.problems());
+        }
+        return validateDocument(compiled, new StreamSource(new StringReader(xmlText)));
+    }
+
+    /**
+     * Valida un file XML letto in streaming (niente stringa completa in
+     * memoria): utile per batch e documenti grandi. L’encoding è quello
+     * dichiarato dal documento/BOM, letto dal parser.
+     */
+    public ValidationResult validate(Path xmlPath, Path xsdPath) {
+        CompiledSchema compiled = compileSchemaCached(xsdPath, xsdNameOf(xsdPath));
+        if (compiled.schema() == null) {
+            return new ValidationResult(false, compiled.problems());
+        }
+        try (InputStream in = Files.newInputStream(xmlPath)) {
+            StreamSource source = new StreamSource(in);
+            source.setSystemId(xmlPath.toUri().toString());
+            return validateDocument(compiled, source);
+        } catch (IOException e) {
+            List<ValidationError> errors = new ArrayList<>(compiled.problems());
+            errors.add(new ValidationError(0, 0, e.getMessage(), Severity.FATAL, null));
+            return new ValidationResult(false, errors);
+        }
+    }
+
+    private ValidationResult validateDocument(CompiledSchema compiled, StreamSource source) {
+        Schema schema = compiled.schema();
+        // Gli eventuali avvisi di compilazione precedono gli errori del documento.
+        List<ValidationError> errors = new ArrayList<>(compiled.problems());
         try {
             Validator validator = schema.newValidator();
             // Stessa restrizione per il documento: niente DTD esterni, import
@@ -631,7 +905,7 @@ public class XmlService {
                 }
             });
 
-            validator.validate(new StreamSource(new StringReader(xmlText)));
+            validator.validate(source);
 
         } catch (SAXException | IOException e) {
             // Un errore fatale (documento non ben formato) è già stato registrato
