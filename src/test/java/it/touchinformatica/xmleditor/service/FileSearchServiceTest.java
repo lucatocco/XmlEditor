@@ -30,6 +30,20 @@ class FileSearchServiceTest {
     }
 
     @Test
+    @DisplayName("la ricerca regex rispetta il filtro maiuscole")
+    void regexSearchHonoursCase(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("a.xml"), "Alpha alpha ALPHA");
+
+        var sensitive = search.search(dir, "alph+a", true, true, 10, () -> false);
+        var insensitive = search.search(dir, "alph+a", false, true, 10, () -> false);
+
+        assertEquals(1, sensitive.size());
+        assertEquals(3, insensitive.size());
+        assertThrows(java.util.regex.PatternSyntaxException.class,
+            () -> search.search(dir, "[", false, true, 10, () -> false));
+    }
+
+    @Test
     @DisplayName("un token già annullato interrompe la ricerca")
     void cancellationStopsSearch(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve("a.xml"), "hello");

@@ -124,6 +124,7 @@ Each tab is an independent session with its own editor, tree, log and document s
 | Find (with previous/next navigation) | Ctrl+F |
 | Find & Replace (case/regex options) | Ctrl+H |
 | Select matching tag pair | Ctrl+Shift+M |
+| Format selection | Ctrl+Shift+F |
 | Go to line | Ctrl+G |
 
 ### Settings
@@ -213,10 +214,14 @@ selected is used as-is in that case.
   to the first element in the current document.
 - **Batch Validate Folder…** — validate every `.xml` under a folder against
   its matched schema, with a summary dialog and CSV export.
-- **Search in Files…** — recursive text search with clickable results.
+- **Search in Files…** — recursive text/regex search (case-sensitive option)
+  with clickable results, read line by line.
 - **Generate Sample from XSD** and **Infer XSD from Document** — a minimal
   valid example from a schema, or a draft schema inferred from a sample.
-- **Convert** — XML ↔ JSON and XML → CSV.
+- **Sort Attributes** — order every element's attributes by name, leaving the
+  rest of the document untouched.
+- **Convert** — XML ↔ JSON, XML → CSV and CSV → XML (root/row element names
+  are configurable; headers are sanitised into valid element names).
 - **Minify** (Ctrl+Shift+P) — the inverse of pretty print, preserving mixed
   content, CDATA and `xml:space="preserve"`.
 
@@ -236,6 +241,11 @@ draft under `~/.xmleditor/drafts` that can be restored after a crash.
   scrolls to it, so the cursor lands on the tag you clicked rather than at the start
   of the line
 - **Click an XSD error** → jumps to the offending line in the editor
+- **Breadcrumb** — the open-element path at the caret is shown above the
+  editor; each segment is clickable, and the current element's opening and
+  closing tags stay highlighted while you type
+- **Tree filter** — type in the filter box above the structure tree to keep
+  only matching elements (and their ancestors)
 - **Problems panel** — validation results as a clickable list next to the log
 - **External changes** — a file modified on disk while open is reported, with
   a choice to reload or keep your version

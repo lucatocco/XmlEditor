@@ -29,6 +29,24 @@ class MainControllerTest {
     }
 
     @Test
+    @DisplayName("il wrapper del frammento viene rimosso e il resto de-indentato")
+    void stripsWrapperRoot() {
+        String formatted = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            + "<root>\n    <a>1</a>\n    <b>2</b>\n</root>\n";
+        assertEquals("<a>1</a>\n<b>2</b>", MainController.stripWrapperRoot(formatted));
+
+        String mixed = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root><p>x <b>y</b></p></root>\n";
+        assertEquals("<p>x <b>y</b></p>", MainController.stripWrapperRoot(mixed));
+    }
+
+    @Test
+    @DisplayName("l’indentazione di base si applica solo alle righe dopo la prima")
+    void addsBaseIndentAfterFirstLine() {
+        assertEquals("a\n  b\n  c", MainController.addBaseIndent("a\nb\nc", "  "));
+        assertEquals("a\nb", MainController.addBaseIndent("a\nb", ""));
+    }
+
+    @Test
     @DisplayName("il salvataggio atomico segue il symlink e conserva i permessi")
     void atomicSavePreservesSymlinkAndPermissions(@TempDir Path dir) throws Exception {
         Path target = Files.writeString(dir.resolve("target.xml"), "old");

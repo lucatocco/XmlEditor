@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -29,7 +30,10 @@ public class TreePane extends VBox {
     private static final int MAX_DEPTH    = 12;
 
     private final Label title;
+    private final TextField filterField;
     private final TreeView<XmlNode> treeView;
+    /** Radice completa non filtrata; la vista può mostrare un clone filtrato. */
+    private TreeItem<XmlNode> fullRoot;
     private Consumer<XmlNode> onNodeSelected;
     private Consumer<String> onCopyXPath;
     private Consumer<XmlNode> onCopySubtree;
@@ -39,6 +43,10 @@ public class TreePane extends VBox {
     public TreePane() {
         title = new Label(I18n.t("panel.tree"));
         title.getStyleClass().add("panel-title");
+
+        filterField = new TextField();
+        filterField.setPromptText(I18n.t("tree.filterPrompt"));
+        filterField.textProperty().addListener((obs, old, val) -> applyFilter());
 
         treeView = new TreeView<>();
         treeView.setShowRoot(true);
@@ -54,7 +62,7 @@ public class TreePane extends VBox {
         );
 
         VBox.setVgrow(treeView, javafx.scene.layout.Priority.ALWAYS);
-        getChildren().addAll(title, treeView);
+        getChildren().addAll(title, filterField, treeView);
         getStyleClass().add("tree-pane");
         setPrefWidth(280);
     }
@@ -75,8 +83,8 @@ public class TreePane extends VBox {
                 TreeItem<XmlNode> root = handler.getRoot();
                 Platform.runLater(() -> {
                     if (gen != rebuildGeneration.get()) return;
-                    treeView.setRoot(root);
-                    if (root != null) root.setExpanded(true);
+                    fullRoot = root;
+                    applyFilter();
                 });
             } catch (Exception e) {
                 if (onError != null) Platform.runLater(() -> {
@@ -88,12 +96,45 @@ public class TreePane extends VBox {
 
     public void clear() {
         rebuildGeneration.incrementAndGet();   // i parsing in volo non devono ripopolare l'albero
+        fullRoot = null;
         Platform.runLater(() -> treeView.setRoot(null));
+    }
+
+    /** Mostra la radice completa o un clone con solo i nodi corrispondenti (e i loro antenati). */
+    private void applyFilter() {
+        String query = filterField.getText() == null ? "" : filterField.getText().trim();
+        TreeItem<XmlNode> shown = query.isEmpty() || fullRoot == null
+            ? fullRoot : filteredClone(fullRoot, query.toLowerCase(Locale.ROOT));
+        treeView.setRoot(shown);
+        if (shown != null) shown.setExpanded(true);
+    }
+
+    static TreeItem<XmlNode> filteredClone(TreeItem<XmlNode> item, String queryLowerCase) {
+        if (item == null) return null;
+        boolean selfMatches = matches(item.getValue(), queryLowerCase);
+        List<TreeItem<XmlNode>> keptChildren = new ArrayList<>();
+        for (TreeItem<XmlNode> child : item.getChildren()) {
+            TreeItem<XmlNode> copy = filteredClone(child, queryLowerCase);
+            if (copy != null) keptChildren.add(copy);
+        }
+        if (!selfMatches && keptChildren.isEmpty()) return null;
+        TreeItem<XmlNode> copy = new TreeItem<>(item.getValue());
+        copy.setExpanded(true);
+        copy.getChildren().addAll(keptChildren);
+        return copy;
+    }
+
+    private static boolean matches(XmlNode node, String queryLowerCase) {
+        if (node == null) return false;
+        return node.tag().toLowerCase(Locale.ROOT).contains(queryLowerCase)
+            || (node.attrs() != null
+                && node.attrs().toLowerCase(Locale.ROOT).contains(queryLowerCase));
     }
 
     /** Ricarica i testi dopo un cambio di lingua. */
     public void applyLanguage() {
         title.setText(I18n.t("panel.tree"));
+        filterField.setPromptText(I18n.t("tree.filterPrompt"));
         treeView.refresh();
     }
 

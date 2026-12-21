@@ -314,6 +314,128 @@ public final class XmlConversionService {
         return out.toString();
     }
 
+    // ──────────────────────────────────────────────
+    // CSV -> XML
+    // ──────────────────────────────────────────────
+
+    public String csvToXml(String csv) {
+        return csvToXml(csv, "root", "row");
+    }
+
+    public String csvToXml(String csv, String rootTag, String rowTag) {
+        String root = validName(rootTag);
+        String row = validName(rowTag);
+        List<List<String>> records = parseCsv(csv).stream()
+            .filter(r -> !(r.size() == 1 && r.get(0).isBlank()))
+            .toList();
+        if (records.isEmpty()) throw new IllegalArgumentException("Empty CSV");
+
+        List<String> header = sanitizeHeaders(records.get(0));
+        StringBuilder out = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        out.append('<').append(root).append(">\n");
+        for (int r = 1; r < records.size(); r++) {
+            List<String> record = records.get(r);
+            out.append("  <").append(row).append(">\n");
+            for (int c = 0; c < header.size(); c++) {
+                String value = c < record.size() ? record.get(c) : "";
+                appendXmlLeaf(out, header.get(c), value, 2);
+            }
+            for (int c = header.size(); c < record.size(); c++) {
+                appendXmlLeaf(out, "column_" + (c + 1), record.get(c), 2);
+            }
+            out.append("  </").append(row).append(">\n");
+        }
+        out.append("</").append(root).append(">\n");
+        return out.toString();
+    }
+
+    private static void appendXmlLeaf(StringBuilder out, String tag, String value, int depth) {
+        String indent = "  ".repeat(depth);
+        if (value == null || value.isEmpty()) {
+            out.append(indent).append('<').append(tag).append("/>\n");
+        } else {
+            out.append(indent).append('<').append(tag).append('>')
+                .append(escapeText(value))
+                .append("</").append(tag).append(">\n");
+        }
+    }
+
+    private static List<String> sanitizeHeaders(List<String> rawHeader) {
+        List<String> names = new ArrayList<>();
+        Set<String> used = new LinkedHashSet<>();
+        for (int i = 0; i < rawHeader.size(); i++) {
+            String base = rawHeader.get(i) == null ? "" : rawHeader.get(i).trim()
+                .replaceAll("[^A-Za-z0-9_.\\-]", "_");
+            if (base.isEmpty()) base = "column_" + (i + 1);
+            char first = base.charAt(0);
+            if (!(Character.isLetter(first) || first == '_')) base = "column_" + base;
+            String candidate = base;
+            int suffix = 2;
+            while (!used.add(candidate)) {
+                candidate = base + "_" + suffix++;
+            }
+            names.add(candidate);
+        }
+        return names;
+    }
+
+    /** Parser CSV: virgolette con `""` escapato, virgole e a-capo dentro i campi quotati. */
+    private static List<List<String>> parseCsv(String csv) {
+        if (csv == null) throw new IllegalArgumentException("Empty CSV");
+        List<List<String>> rows = new ArrayList<>();
+        List<String> row = new ArrayList<>();
+        StringBuilder field = new StringBuilder();
+        boolean inQuotes = false;
+        boolean atFieldStart = true;
+        boolean rowStarted = false;
+        int n = csv.length();
+
+        for (int i = 0; i < n; i++) {
+            char c = csv.charAt(i);
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < n && csv.charAt(i + 1) == '"') {
+                        field.append('"');
+                        i++;
+                    } else {
+                        inQuotes = false;
+                    }
+                } else {
+                    field.append(c);
+                }
+                continue;
+            }
+            if (c == '"' && atFieldStart) {
+                inQuotes = true;
+                atFieldStart = false;
+                rowStarted = true;
+            } else if (c == ',') {
+                row.add(field.toString());
+                field.setLength(0);
+                atFieldStart = true;
+                rowStarted = true;
+            } else if (c == '\r' || c == '\n') {
+                if (c == '\r' && i + 1 < n && csv.charAt(i + 1) == '\n') i++;
+                row.add(field.toString());
+                field.setLength(0);
+                rows.add(row);
+                row = new ArrayList<>();
+                atFieldStart = true;
+                rowStarted = false;
+            } else {
+                field.append(c);
+                atFieldStart = false;
+                rowStarted = true;
+            }
+        }
+        if (inQuotes) throw new IllegalArgumentException("Unterminated quoted CSV field");
+        if (rowStarted || !row.isEmpty() || field.length() > 0) {
+            row.add(field.toString());
+            rows.add(row);
+        }
+        return rows;
+    }
+
     private void collectCsv(Element element, String path, Map<String, String> values, Set<String> columns) {
         NamedNodeMap attrs = element.getAttributes();
         for (int i = 0; i < attrs.getLength(); i++) {

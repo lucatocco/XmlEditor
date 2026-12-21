@@ -5,9 +5,13 @@ import it.touchinformatica.xmleditor.service.XmlService;
 import it.touchinformatica.xmleditor.util.I18n;
 import it.touchinformatica.xmleditor.util.RecentFilesManager;
 import it.touchinformatica.xmleditor.util.XsdFolderManager;
+import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
+import javafx.scene.control.Hyperlink;
+import javafx.scene.control.Label;
 import javafx.scene.control.Tab;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
@@ -28,6 +32,7 @@ public class EditorSession {
     private final TreePane       treePane;
     private final LogPane        logPane;
     private final ProblemsPane   problemsPane;
+    private final HBox           breadcrumbBar;
     private final MainController controller;
 
     public EditorSession(XmlService xmlService,
@@ -43,6 +48,11 @@ public class EditorSession {
         this.logPane       = new LogPane();
         this.problemsPane  = new ProblemsPane();
         this.searchBar     = new SearchBar(editorPane);
+        this.breadcrumbBar = new HBox(4);
+        breadcrumbBar.setPadding(new Insets(2, 8, 4, 8));
+        breadcrumbBar.getStyleClass().add("breadcrumb-bar");
+        breadcrumbBar.setVisible(false);
+        breadcrumbBar.setManaged(false);
 
         this.controller = new MainController(
             xmlService,
@@ -56,7 +66,8 @@ public class EditorSession {
             refreshRecentMenu,
             this::updateTabTitle,
             openTextInNewTab,
-            openFileAtLineInNewTab
+            openFileAtLineInNewTab,
+            this::updateBreadcrumb
         );
         this.controller.setSearchBar(searchBar);
 
@@ -84,7 +95,7 @@ public class EditorSession {
         horzSplit.setDividerPositions(0.22);
 
         BorderPane content = new BorderPane();
-        content.setTop(searchBar);
+        content.setTop(new VBox(searchBar, breadcrumbBar));
         content.setCenter(horzSplit);
 
         // Tab
@@ -113,6 +124,28 @@ public class EditorSession {
     // ──────────────────────────────────────────────
     // HELPERS
     // ──────────────────────────────────────────────
+
+    /** Aggiorna il breadcrumb dell’elemento corrente; ogni segmento è cliccabile. */
+    private void updateBreadcrumb(List<EditorPane.BreadcrumbSegment> segments) {
+        breadcrumbBar.getChildren().clear();
+        if (segments == null || segments.isEmpty()) {
+            breadcrumbBar.setVisible(false);
+            breadcrumbBar.setManaged(false);
+            return;
+        }
+        for (int i = 0; i < segments.size(); i++) {
+            EditorPane.BreadcrumbSegment segment = segments.get(i);
+            Hyperlink link = new Hyperlink(segment.name());
+            link.getStyleClass().add("breadcrumb-segment");
+            link.setOnAction(e -> editorPane.goToOffset(segment.offset()));
+            breadcrumbBar.getChildren().add(link);
+            if (i + 1 < segments.size()) {
+                breadcrumbBar.getChildren().add(new Label("›"));
+            }
+        }
+        breadcrumbBar.setVisible(true);
+        breadcrumbBar.setManaged(true);
+    }
 
     private void updateTabTitle(String fileName) {
         // L'asterisco delle modifiche non salvate va conservato: chi riscrive il

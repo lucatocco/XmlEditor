@@ -24,6 +24,7 @@
 .xml-cdata      { -fx-fill: #005050; }
 .xml-decl       { -fx-fill: #6000a0; }
 .xml-text       { -fx-fill: inherit; }
+.xml-matching-tag { -fx-background-color: #ffe08a; }
 
 /* ── LOG ── */
 .log-area {
@@ -67,6 +68,15 @@
 }
 .toolbar-btn:disabled .toolbar-icon {
     -fx-opacity: 0.4;
+}
+
+/* Breadcrumb dell’elemento corrente */
+.breadcrumb-bar {
+    -fx-background-color: -fx-control-inner-background;
+}
+
+.breadcrumb-segment {
+    -fx-font-size: 12px;
 }
 
 /* Riscontro visivo mentre si trascinano file sulla finestra */

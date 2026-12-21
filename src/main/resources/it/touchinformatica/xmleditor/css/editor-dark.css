@@ -40,6 +40,7 @@
 .xml-cdata      { -fx-fill: #7fd4d4; }
 .xml-decl       { -fx-fill: #d3a6ff; }
 .xml-text       { -fx-fill: #e8e8e8; }
+.xml-matching-tag { -fx-background-color: #6b5510; }
 
 /* Albero */
 .tree-tag  { -fx-fill: #7fb2ff; }

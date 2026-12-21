@@ -15,7 +15,9 @@ import org.fxmisc.richtext.LineNumberFactory;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.prefs.Preferences;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -47,7 +49,7 @@ public class EditorPane extends StackPane {
         codeArea.setParagraphGraphicFactory(LineNumberFactory.get(codeArea));
         codeArea.getStyleClass().add("xml-code-area");
         applyFontSize();
-        this.stopHighlighting = XmlSyntaxHighlighter.bind(codeArea);
+        this.stopHighlighting = XmlSyntaxHighlighter.bind(codeArea, EditorPane::findMatchingTagRanges);
         installAutoCloseTags();
 
         // Traccia modifiche utente
@@ -104,10 +106,36 @@ public class EditorPane extends StackPane {
     public void copy()      { codeArea.copy(); }
     public void paste()     { codeArea.paste(); }
     public void selectAll() { codeArea.selectAll(); }
+    public int getSelectionStart() { return codeArea.getSelection().getStart(); }
+    public int getSelectionEnd() { return codeArea.getSelection().getEnd(); }
+    public String getSelectedText() { return codeArea.getSelectedText(); }
+    public boolean hasSelection() { return getSelectionEnd() > getSelectionStart(); }
+
+    /** Sostituisce un intervallo e seleziona il testo inserito (operazione annullabile). */
+    public void replaceRange(int start, int end, String text) {
+        runOnFx(() -> {
+            int from = Math.max(0, Math.min(start, codeArea.getLength()));
+            int to = Math.max(from, Math.min(end, codeArea.getLength()));
+            String value = text != null ? text : "";
+            codeArea.replaceText(from, to, value);
+            codeArea.selectRange(from, from + value.length());
+            codeArea.requestFollowCaret();
+        });
+    }
+
     public boolean canUndo(){ return codeArea.getUndoManager().isUndoAvailable(); }
     public boolean canRedo(){ return codeArea.getUndoManager().isRedoAvailable(); }
 
     // ── Navigazione ────────────────────────────────
+
+    /** Porta il cursore all’offset assoluto indicato e lo segue con la vista. */
+    public void goToOffset(int offset) {
+        runOnFx(() -> {
+            int target = Math.max(0, Math.min(offset, codeArea.getLength()));
+            codeArea.moveTo(target);
+            codeArea.requestFollowCaret();
+        });
+    }
 
     public void goToLine(int line) {
         runOnFx(() -> {
@@ -160,6 +188,88 @@ public class EditorPane extends StackPane {
         if (start < 0) return null;
         int[] range = findElementRange(codeArea.getText(), start);
         return range == null ? null : codeArea.getText(range[0], range[1]);
+    }
+
+    /** Un segmento del breadcrumb: nome elemento e offset del suo tag di apertura. */
+    public record BreadcrumbSegment(String name, int offset) {}
+
+    /** Percorso degli elementi aperti attorno al caret, dalla radice al corrente. */
+    public List<BreadcrumbSegment> getBreadcrumbSegmentsAtCaret() {
+        return breadcrumbAt(codeArea.getText(), codeArea.getCaretPosition());
+    }
+
+    static List<BreadcrumbSegment> breadcrumbAt(String text, int caret) {
+        if (text == null || text.isEmpty()) return List.of();
+        int limit = Math.max(0, Math.min(caret, text.length()));
+        Deque<BreadcrumbSegment> stack = new ArrayDeque<>();
+        int i = 0;
+        while (i < limit) {
+            int skipped = skipMarkup(text, i);
+            if (skipped > i) {
+                i = Math.min(skipped, limit);
+                continue;
+            }
+            if (text.charAt(i) == '<' && i + 1 < text.length()
+                    && (isNameStart(text.charAt(i + 1)) || text.charAt(i + 1) == '/')) {
+                TagInfo tag = parseTag(text, i);
+                if (tag == null) {
+                    i++;
+                    continue;
+                }
+                if (tag.end() > limit) {
+                    // Caret dentro questo tag: un’apertura conta come elemento corrente.
+                    if (!tag.endTag() && !tag.selfClosing()) {
+                        stack.push(new BreadcrumbSegment(tag.name(), i));
+                    }
+                    break;
+                }
+                if (tag.endTag()) {
+                    boolean present = stack.stream().anyMatch(f -> f.name().equals(tag.name()));
+                    if (present) {
+                        while (!stack.isEmpty()) {
+                            BreadcrumbSegment top = stack.pop();
+                            if (top.name().equals(tag.name())) break;
+                        }
+                    }
+                } else if (!tag.selfClosing()) {
+                    stack.push(new BreadcrumbSegment(tag.name(), i));
+                }
+                i = tag.end();
+            } else {
+                i++;
+            }
+        }
+        List<BreadcrumbSegment> segments = new ArrayList<>(stack);
+        java.util.Collections.reverse(segments);
+        return List.copyOf(segments);
+    }
+
+    /**
+     * Intervalli dei tag di apertura e chiusura dell’elemento corrente
+     * (secondo il breadcrumb), per l’evidenziazione persistente.
+     */
+    public static List<int[]> findMatchingTagRanges(String text, int caret) {
+        List<BreadcrumbSegment> crumbs = breadcrumbAt(text, caret);
+        if (crumbs.isEmpty()) return List.of();
+        int start = crumbs.get(crumbs.size() - 1).offset();
+        int[] element = findElementRange(text, start);
+        if (element == null) return List.of();
+        TagInfo open = parseTag(text, element[0]);
+        if (open == null) return List.of();
+
+        List<int[]> ranges = new ArrayList<>();
+        ranges.add(new int[]{element[0], open.end()});
+        if (!open.selfClosing() && !open.endTag()) {
+            String closePrefix = "</" + open.name();
+            int closeStart = text.lastIndexOf(closePrefix, element[1] - 1);
+            if (closeStart >= element[0]) {
+                TagInfo close = parseTag(text, closeStart);
+                if (close != null && close.endTag() && close.end() == element[1]) {
+                    ranges.add(new int[]{closeStart, close.end()});
+                }
+            }
+        }
+        return ranges;
     }
 
     /** Seleziona l’intero elemento (tag di apertura…tag di chiusura) attorno al caret. */
@@ -266,7 +376,7 @@ public class EditorPane extends StackPane {
     }
 
     /** Intervallo dell’elemento che contiene il caret (in uno dei suoi due tag), o null. */
-    static int[] findElementRangeAt(String text, int caret) {
+    public static int[] findElementRangeAt(String text, int caret) {
         int lt = Math.min(caret, text.length());
         while (lt > 0) {
             int start = text.lastIndexOf('<', lt - 1);

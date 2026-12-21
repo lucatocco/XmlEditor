@@ -424,13 +424,14 @@ public class MainStage {
         MenuItem miCerca    = menuItem(I18n.t("menu.edit.find"), "Ctrl+F",           () -> withActive(s -> s.getController().toggleSearch()));
         MenuItem miSostituisci = menuItem(I18n.t("menu.edit.replace"), "Ctrl+H",      () -> withActive(s -> s.getController().toggleReplace()));
         MenuItem miMatchTag = menuItem(I18n.t("menu.edit.matchingTag"), "Ctrl+Shift+M", () -> withActive(s -> s.getController().selectMatchingTag()));
+        MenuItem miFormatSel = menuItem(I18n.t("menu.edit.formatSelection"), "Ctrl+Shift+F", () -> withActive(s -> s.getController().formatSelection()));
 
         Menu menuModifica = new Menu(I18n.t("menu.edit"));
         menuModifica.getItems().addAll(
             miUndo, miRedo, new SeparatorMenuItem(),
             miTaglia, miCopia, miIncolla, new SeparatorMenuItem(),
             miSelTutto, new SeparatorMenuItem(),
-            miCerca, miSostituisci, miVaiRiga, miMatchTag
+            miCerca, miSostituisci, miVaiRiga, miMatchTag, miFormatSel
         );
 
         // ── Visualizza ──
@@ -466,6 +467,7 @@ public class MainStage {
         // ── XML ──
         MenuItem miPretty     = menuItem(I18n.t("menu.xml.prettyPrint"), "Ctrl+P",  () -> withActive(s -> s.getController().prettyPrint()));
         MenuItem miMinify     = menuItem(I18n.t("menu.xml.minify"), "Ctrl+Shift+P", () -> withActive(s -> s.getController().minify()));
+        MenuItem miSortAttrs  = menuItem(I18n.t("menu.xml.sortAttributes"), null, () -> withActive(s -> s.getController().sortAttributes()));
         MenuItem miXsdFolder  = menuItem(I18n.t("menu.xml.setXsdFolder"), null, () -> withActive(s -> s.getController().setXsdFolder()));
         MenuItem miXsd        = menuItem(I18n.t("menu.xml.loadXsd"), null, () -> withActive(s -> s.getController().loadXsd()));
         MenuItem miValida     = menuItem(I18n.t("menu.xml.validate"), "Ctrl+E",  () -> withActive(s -> s.getController().validate()));
@@ -483,12 +485,13 @@ public class MainStage {
         menuConvert.getItems().addAll(
             menuItem(I18n.t("menu.xml.toJson"), null, () -> withActive(s -> s.getController().convertToJson())),
             menuItem(I18n.t("menu.xml.fromJson"), null, () -> withActive(s -> s.getController().convertFromJson())),
-            menuItem(I18n.t("menu.xml.toCsv"), null, () -> withActive(s -> s.getController().convertToCsv()))
+            menuItem(I18n.t("menu.xml.toCsv"), null, () -> withActive(s -> s.getController().convertToCsv())),
+            menuItem(I18n.t("menu.xml.fromCsv"), null, () -> withActive(s -> s.getController().convertCsvToXml()))
         );
 
         Menu menuXml = new Menu(I18n.t("menu.xml"));
         menuXml.getItems().addAll(
-            miPretty, miMinify,
+            miPretty, miMinify, miSortAttrs,
             new SeparatorMenuItem(),
             miXsdFolder, miXsdInfo,
             new SeparatorMenuItem(),
@@ -697,6 +700,7 @@ public class MainStage {
         acc.put(new KeyCodeCombination(KeyCode.F, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().toggleSearch()));
         acc.put(new KeyCodeCombination(KeyCode.H, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().toggleReplace()));
         acc.put(new KeyCodeCombination(KeyCode.M, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN), () -> withActive(s -> s.getController().selectMatchingTag()));
+        acc.put(new KeyCodeCombination(KeyCode.F, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN), () -> withActive(s -> s.getController().formatSelection()));
         acc.put(new KeyCodeCombination(KeyCode.P, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN), () -> withActive(s -> s.getController().minify()));
         acc.put(new KeyCodeCombination(KeyCode.EQUALS, KeyCombination.CONTROL_DOWN),                        () -> applyZoom(1.0));
         acc.put(new KeyCodeCombination(KeyCode.ADD, KeyCombination.CONTROL_DOWN),                           () -> applyZoom(1.0));

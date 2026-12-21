@@ -78,6 +78,7 @@ public class MainController {
     private final Consumer<String>     updateTabTitle;
     private final Consumer<String>     openTextInNewTab;
     private final BiConsumer<Path, Integer> openFileAtLineInNewTab;
+    private final Consumer<List<EditorPane.BreadcrumbSegment>> breadcrumbConsumer;
     private final XsdFolderManager     xsdFolderMgr;
 
     /** Oltre questa dimensione albero, bozze e validazione live sono disattivati:
@@ -87,6 +88,7 @@ public class MainController {
     private final PauseTransition treeDebounce = new PauseTransition(Duration.millis(700));
     private final PauseTransition validationDebounce = new PauseTransition(Duration.millis(1200));
     private final PauseTransition draftDebounce = new PauseTransition(Duration.millis(1000));
+    private final PauseTransition breadcrumbDebounce = new PauseTransition(Duration.millis(250));
     private final Timeline externalWatch;
 
     private static final Preferences PREFS = Preferences.userNodeForPackage(MainController.class);
@@ -133,7 +135,8 @@ public class MainController {
                           Consumer<List<Path>> refreshRecentMenu,
                           Consumer<String> updateTabTitle,
                           Consumer<String> openTextInNewTab,
-                          BiConsumer<Path, Integer> openFileAtLineInNewTab) {
+                          BiConsumer<Path, Integer> openFileAtLineInNewTab,
+                          Consumer<List<EditorPane.BreadcrumbSegment>> breadcrumbConsumer) {
         this.xmlService        = xmlService;
         this.recentMgr         = recentMgr;
         this.lastPosMgr        = new LastPositionManager();
@@ -147,6 +150,7 @@ public class MainController {
         this.updateTabTitle    = updateTabTitle;
         this.openTextInNewTab  = openTextInNewTab;
         this.openFileAtLineInNewTab = openFileAtLineInNewTab;
+        this.breadcrumbConsumer = breadcrumbConsumer;
 
         treePane.setOnNodeSelected(node -> editorPane.selectTagAt(node.line(), node.column()));
         treePane.setOnCopyXPath(xpath -> copyToClipboard(xpath));
@@ -157,7 +161,10 @@ public class MainController {
         problemsPane.setOnProblemSelected(err -> editorPane.goToLine(err.line()));
 
         // Statusbar: riga:colonna in tempo reale
-        editorPane.getCodeArea().caretPositionProperty().addListener((obs, old, pos) -> refreshStatus());
+        editorPane.getCodeArea().caretPositionProperty().addListener((obs, old, pos) -> {
+            refreshStatus();
+            breadcrumbDebounce.playFromStart();
+        });
 
         // L'albero seguiva solo apertura e pretty print, così dopo qualche modifica
         // i nodi puntavano a righe sbagliate. Ora si ricostruisce a pausa di battitura:
@@ -172,6 +179,10 @@ public class MainController {
         });
         draftDebounce.setOnFinished(e -> {
             if (!disposed) saveDraftAsync();
+        });
+        breadcrumbDebounce.setOnFinished(e -> {
+            if (disposed || breadcrumbConsumer == null) return;
+            breadcrumbConsumer.accept(editorPane.getBreadcrumbSegmentsAtCaret());
         });
         editorPane.getCodeArea().textProperty().addListener((obs, old, val) -> {
             treeDebounce.playFromStart();
@@ -249,6 +260,7 @@ public class MainController {
         treeDebounce.stop();
         validationDebounce.stop();
         draftDebounce.stop();
+        breadcrumbDebounce.stop();
         externalWatch.stop();
     }
 
@@ -896,6 +908,231 @@ public class MainController {
         });
     }
 
+    private interface FragmentTransform {
+        String apply(String fragment, boolean wholeDocument) throws Exception;
+    }
+
+    /** Formatta solo la selezione corrente, conservando la sua indentazione di partenza. */
+    public void formatSelection() {
+        Charset charset = editorPane.getCharset();
+        transformSelection((fragment, wholeDocument) -> {
+            if (wholeDocument) {
+                return xmlService.format(fragment, charset, runningOperationCancel::get).text();
+            }
+            var result = xmlService.format("<root>" + fragment + "</root>", charset,
+                runningOperationCancel::get);
+            return stripWrapperRoot(result.text());
+        }, "log.formatSelectionDone");
+    }
+
+    private void transformSelection(FragmentTransform transform, String successKey) {
+        String fullText = editorPane.getText();
+        int start = editorPane.getSelectionStart();
+        int end = editorPane.getSelectionEnd();
+        if (end <= start) {
+            logPane.log(I18n.t("log.noSelection"), "warn");
+            statusBar.setStatus(I18n.t("status.ready"));
+            return;
+        }
+        String fragment = fullText.substring(start, end);
+        if (fragment.length() > MAX_LIVE_TREE_CHARS) {
+            logPane.log(I18n.t("log.toolTooLarge"), "warn");
+            statusBar.setStatus(I18n.t("status.ready"));
+            return;
+        }
+        boolean wholeDocument = start == 0 && end == fullText.length();
+        String baseIndent = baseIndentOf(fullText, start);
+        AtomicBoolean cancel = beginOperation();
+        Thread.ofVirtual().start(() -> {
+            try {
+                String transformed = transform.apply(fragment, wholeDocument);
+                if (cancel.get()) throw new OperationCancelledException();
+                String replacement = wholeDocument ? transformed : addBaseIndent(transformed, baseIndent);
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    if (!editorPane.getText().equals(fullText)
+                            || !editorPane.getSelectedText().equals(fragment)) {
+                        logPane.log(I18n.t("log.prettyPrintStale"), "warn");
+                        statusBar.setStatus(I18n.t("status.ready"));
+                        return;
+                    }
+                    editorPane.replaceRange(start, end, replacement);
+                    logPane.log(I18n.t(successKey), "ok");
+                    rebuildTree(editorPane.getText());
+                });
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.operationCancelled"), "warn");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            } finally {
+                endOperation(cancel);
+            }
+        });
+    }
+
+    /** Rimuove dichiarazione e radice fittizia dal risultato di `format()` su un frammento. */
+    static String stripWrapperRoot(String formatted) {
+        if (formatted == null) return "";
+        String s = formatted.strip();
+        if (s.startsWith("<?xml")) {
+            int end = s.indexOf("?>");
+            if (end >= 0) s = s.substring(end + 2).stripLeading();
+        }
+        if (!s.startsWith("<root")) return s;
+        int start = s.indexOf('>');
+        int end = s.lastIndexOf("</root>");
+        if (start < 0 || end <= start) return s;
+        String inner = s.substring(start + 1, end);
+        String[] lines = inner.split("\n", -1);
+        int from = 0;
+        int to = lines.length;
+        while (from < to && lines[from].isBlank()) from++;
+        while (to > from && lines[to - 1].isBlank()) to--;
+        List<String> kept = new ArrayList<>();
+        for (int i = from; i < to; i++) {
+            String line = lines[i];
+            kept.add(line.startsWith(XmlService.INDENT_UNIT)
+                ? line.substring(XmlService.INDENT_UNIT.length()) : line);
+        }
+        return String.join("\n", kept);
+    }
+
+    private static String baseIndentOf(String text, int offset) {
+        int lineStart = text.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+        String prefix = text.substring(lineStart, Math.min(offset, text.length()));
+        return prefix.isBlank() ? prefix : "";
+    }
+
+    static String addBaseIndent(String text, String baseIndent) {
+        if (baseIndent == null || baseIndent.isEmpty() || text == null || text.isEmpty()) return text;
+        String[] lines = text.split("\n", -1);
+        StringBuilder sb = new StringBuilder(text.length() + baseIndent.length() * lines.length);
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) {
+                sb.append('\n');
+                if (!lines[i].isEmpty()) sb.append(baseIndent);
+            }
+            sb.append(lines[i]);
+        }
+        return sb.toString();
+    }
+
+    /** Ordina gli attributi di ogni elemento nel documento corrente. */
+    public void sortAttributes() {
+        String content = editorPane.getText();
+        if (content.length() > MAX_LIVE_TREE_CHARS) {
+            logPane.log(I18n.t("log.toolTooLarge"), "warn");
+            statusBar.setStatus(I18n.t("status.ready"));
+            return;
+        }
+        Charset charset = editorPane.getCharset();
+        AtomicBoolean cancel = beginOperation();
+        statusBar.setStatus(I18n.t("log.sortingAttributes"));
+        Thread.ofVirtual().start(() -> {
+            try {
+                String result = xmlService.sortAttributes(content, charset, cancel::get);
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    if (!editorPane.getText().equals(content)) {
+                        logPane.log(I18n.t("log.prettyPrintStale"), "warn");
+                        statusBar.setStatus(I18n.t("status.ready"));
+                        return;
+                    }
+                    editorPane.replaceText(result);
+                    logPane.log(I18n.t("log.sortAttributesDone"), "ok");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                    rebuildTree(result);
+                });
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.operationCancelled"), "warn");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.sortAttributesFailed", e.getMessage()), "error");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            } finally {
+                endOperation(cancel);
+            }
+        });
+    }
+
+    public void convertCsvToXml() {
+        String csv = editorPane.getText();
+        if (csv.length() > MAX_LIVE_TREE_CHARS) {
+            logPane.log(I18n.t("log.toolTooLarge"), "warn");
+            statusBar.setStatus(I18n.t("status.ready"));
+            return;
+        }
+
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.initOwner(owner());
+        dialog.setTitle(I18n.t("csv.title"));
+        dialog.setHeaderText(I18n.t("csv.header"));
+
+        TextField rootField = new TextField("root");
+        TextField rowField = new TextField("row");
+        GridPane grid = new GridPane();
+        grid.setHgap(10);
+        grid.setVgap(8);
+        grid.add(new Label(I18n.t("csv.rootElement")), 0, 0);
+        grid.add(rootField, 1, 0);
+        grid.add(new Label(I18n.t("csv.rowElement")), 0, 1);
+        grid.add(rowField, 1, 1);
+        Button btnRun = new Button(I18n.t("csv.run"));
+        VBox content = new VBox(8, grid, btnRun);
+        dialog.getDialogPane().setContent(content);
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+
+        btnRun.setOnAction(e -> {
+            String root = rootField.getText() == null || rootField.getText().isBlank()
+                ? "root" : rootField.getText().trim();
+            String row = rowField.getText() == null || rowField.getText().isBlank()
+                ? "row" : rowField.getText().trim();
+            AtomicBoolean cancel = beginOperation();
+            btnRun.setDisable(true);
+            Thread.ofVirtual().start(() -> {
+                try {
+                    String output = new XmlConversionService().csvToXml(csv, root, row);
+                    if (cancel.get()) throw new OperationCancelledException();
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        if (openTextInNewTab != null) openTextInNewTab.accept(output);
+                        logPane.log(I18n.t("log.xmlFromCsvConverted"), "ok");
+                        dialog.close();
+                    });
+                } catch (OperationCancelledException ex) {
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        logPane.log(I18n.t("log.operationCancelled"), "warn");
+                        btnRun.setDisable(false);
+                    });
+                } catch (Exception ex) {
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        logPane.log(I18n.t("csv.failed", ex.getMessage()), "error");
+                        btnRun.setDisable(false);
+                    });
+                } finally {
+                    endOperation(cancel);
+                }
+            });
+        });
+        dialog.show();
+    }
+
     public void generateSampleFromXsd() {
         Path schema = pendingXsdPath != null ? pendingXsdPath : currentXsdPath;
         if (schema == null) {
@@ -1400,26 +1637,51 @@ public class MainController {
         java.io.File dir = dc.showDialog(owner());
         if (dir == null) return;
 
-        TextInputDialog queryDialog = new TextInputDialog();
+        Dialog<String> queryDialog = new Dialog<>();
         queryDialog.initOwner(owner());
         queryDialog.setTitle(I18n.t("filesearch.title"));
         queryDialog.setHeaderText(I18n.t("filesearch.header", dir.toPath().getFileName()));
-        queryDialog.setContentText(I18n.t("search.prompt"));
+        TextField queryField = new TextField();
+        queryField.setPromptText(I18n.t("search.prompt"));
+        CheckBox caseBox = new CheckBox(I18n.t("search.matchCase"));
+        CheckBox regexBox = new CheckBox(I18n.t("search.regex"));
+        GridPane queryGrid = new GridPane();
+        queryGrid.setHgap(10);
+        queryGrid.setVgap(8);
+        queryGrid.add(new Label(I18n.t("search.prompt")), 0, 0);
+        queryGrid.add(queryField, 1, 0);
+        queryGrid.add(caseBox, 1, 1);
+        queryGrid.add(regexBox, 1, 2);
+        queryDialog.getDialogPane().setContent(queryGrid);
+        ButtonType btnSearch = new ButtonType(I18n.t("filesearch.search"), ButtonBar.ButtonData.OK_DONE);
+        queryDialog.getDialogPane().getButtonTypes().setAll(btnSearch,
+            new ButtonType(I18n.t("dialog.cancel"), ButtonBar.ButtonData.CANCEL_CLOSE));
+        queryDialog.setResultConverter(button ->
+            button == btnSearch ? queryField.getText() : null);
         var queryOpt = queryDialog.showAndWait();
-        if (queryOpt.isEmpty() || queryOpt.get().isBlank()) return;
+        if (queryOpt.isEmpty() || queryOpt.get() == null || queryOpt.get().isBlank()) return;
 
         Path folder = dir.toPath();
         String query = queryOpt.get();
+        boolean caseSensitive = caseBox.isSelected();
+        boolean useRegex = regexBox.isSelected();
         AtomicBoolean cancel = beginOperation();
         Thread.ofVirtual().start(() -> {
             try {
-                var matches = new FileSearchService().search(folder, query, false, 500, cancel::get);
+                var matches = new FileSearchService().search(
+                    folder, query, caseSensitive, useRegex, 500, cancel::get);
                 Platform.runLater(() -> {
                     if (!disposed) showFileSearchDialog(matches, folder);
                 });
             } catch (OperationCancelledException e) {
                 Platform.runLater(() -> {
                     if (!disposed) logPane.log(I18n.t("log.operationCancelled"), "warn");
+                });
+            } catch (IllegalArgumentException e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(
+                        useRegex ? I18n.t("search.invalidRegex", e.getMessage())
+                            : I18n.t("log.xmlError", e.getMessage()), "error");
                 });
             } catch (IOException e) {
                 Platform.runLater(() -> {

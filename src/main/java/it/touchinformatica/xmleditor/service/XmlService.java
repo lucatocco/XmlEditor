@@ -572,6 +572,141 @@ public class XmlService {
         return xmlDeclaration(doc, charset) + sw.toString().strip();
     }
 
+    /**
+     * Riordina gli attributi di ogni elemento per nome, senza toccare il resto
+     * del documento (testo, indentazione, commenti). Passaggio StAX: niente DOM.
+     */
+    public String sortAttributes(String xmlText, Charset charset) throws Exception {
+        return sortAttributes(xmlText, charset, () -> false);
+    }
+
+    public String sortAttributes(String xmlText, Charset charset, BooleanSupplier cancelled)
+            throws Exception {
+        BooleanSupplier isCancelled = cancelled != null ? cancelled : () -> false;
+        if (isCancelled.getAsBoolean()) throw new OperationCancelledException();
+
+        int initialCapacity = (int) Math.min(Integer.MAX_VALUE - 8L,
+            xmlText.length() + xmlText.length() / 8L + 4096);
+        TextOut out = TextOut.memory(initialCapacity);
+        XMLStreamReader reader = newStreamingFactory().createXMLStreamReader(new StringReader(xmlText));
+        String pendingTag = null;
+        long eventCount = 0;
+        try {
+            while (reader.hasNext()) {
+                if ((++eventCount & 0x3FF) == 0 && isCancelled.getAsBoolean()) {
+                    throw new OperationCancelledException();
+                }
+                int event = reader.next();
+                switch (event) {
+                    case XMLStreamConstants.START_DOCUMENT -> {
+                        String version = reader.getVersion() != null ? reader.getVersion() : "1.0";
+                        out.append("<?xml version=\"").append(version)
+                            .append("\" encoding=\"").append(charset.name()).append('"')
+                            .append(reader.isStandalone() ? " standalone=\"yes\"" : "")
+                            .append("?>");
+                    }
+                    case XMLStreamConstants.START_ELEMENT -> {
+                        if (pendingTag != null) {
+                            out.append(pendingTag).append('>');
+                            pendingTag = null;
+                        }
+                        pendingTag = startTagTextSorted(reader, qName(reader));
+                    }
+                    case XMLStreamConstants.END_ELEMENT -> {
+                        if (pendingTag != null) {
+                            out.append(pendingTag).append("/>");
+                            pendingTag = null;
+                        } else {
+                            out.append("</").append(qName(reader)).append('>');
+                        }
+                    }
+                    case XMLStreamConstants.CHARACTERS, XMLStreamConstants.SPACE -> {
+                        if (pendingTag != null) {
+                            out.append(pendingTag).append('>');
+                            pendingTag = null;
+                        }
+                        out.append(escapeText(reader.getText()));
+                    }
+                    case XMLStreamConstants.CDATA -> {
+                        if (pendingTag != null) {
+                            out.append(pendingTag).append('>');
+                            pendingTag = null;
+                        }
+                        out.append("<![CDATA[").append(reader.getText()).append("]]>");
+                    }
+                    case XMLStreamConstants.ENTITY_REFERENCE -> {
+                        if (pendingTag != null) {
+                            out.append(pendingTag).append('>');
+                            pendingTag = null;
+                        }
+                        out.append('&').append(reader.getLocalName()).append(';');
+                    }
+                    case XMLStreamConstants.COMMENT -> {
+                        if (pendingTag != null) {
+                            out.append(pendingTag).append('>');
+                            pendingTag = null;
+                        }
+                        out.append("<!--").append(reader.getText()).append("-->");
+                    }
+                    case XMLStreamConstants.PROCESSING_INSTRUCTION -> {
+                        if (pendingTag != null) {
+                            out.append(pendingTag).append('>');
+                            pendingTag = null;
+                        }
+                        String data = reader.getText();
+                        out.append("<?").append(reader.getPITarget())
+                            .append(data == null || data.isBlank() ? "" : " " + data).append("?>");
+                    }
+                    case XMLStreamConstants.DTD -> {
+                        String doctype = reader.getText();
+                        if (doctype != null && !doctype.isBlank()) {
+                            if (!out.isEmpty() && !out.endsWithNewline()) out.append('\n');
+                            out.append("<!DOCTYPE ").append(doctype.strip()).append('>');
+                        }
+                    }
+                    default -> { }
+                }
+            }
+        } catch (XMLStreamException e) {
+            var location = e.getLocation();
+            int line = location != null ? location.getLineNumber() : 0;
+            int col = location != null ? location.getColumnNumber() : 0;
+            throw new SAXParseException(String.valueOf(e.getMessage()), null, null,
+                Math.max(0, line), Math.max(0, col), e);
+        } finally {
+            try { reader.close(); } catch (XMLStreamException ignored) { }
+        }
+        if (isCancelled.getAsBoolean()) throw new OperationCancelledException();
+        if (!out.endsWithNewline()) out.append('\n');
+        return out.toString();
+    }
+
+    private static String startTagTextSorted(XMLStreamReader reader, String qname) {
+        StringBuilder sb = new StringBuilder("<").append(qname);
+        for (int i = 0; i < reader.getNamespaceCount(); i++) {
+            String prefix = reader.getNamespacePrefix(i);
+            String uri = reader.getNamespaceURI(i);
+            sb.append(' ');
+            if (prefix == null || prefix.isEmpty()) sb.append("xmlns");
+            else sb.append("xmlns:").append(prefix);
+            sb.append("=\"").append(escapeAttribute(uri)).append('"');
+        }
+        record Attr(String name, String value) { }
+        List<Attr> attrs = new ArrayList<>();
+        for (int i = 0; i < reader.getAttributeCount(); i++) {
+            String prefix = reader.getAttributePrefix(i);
+            String local = reader.getAttributeLocalName(i);
+            String name = prefix == null || prefix.isEmpty() ? local : prefix + ":" + local;
+            attrs.add(new Attr(name, reader.getAttributeValue(i)));
+        }
+        attrs.sort(java.util.Comparator.comparing(Attr::name));
+        for (Attr attr : attrs) {
+            sb.append(' ').append(attr.name()).append("=\"")
+                .append(escapeAttribute(attr.value())).append('"');
+        }
+        return sb.toString();
+    }
+
     private static void removeBlankText(Node element) {
         if (element == null || element.getNodeType() != Node.ELEMENT_NODE) return;
         if ("preserve".equals(((Element) element).getAttribute("xml:space"))) return;
@@ -601,7 +736,7 @@ public class XmlService {
              + "?>";
     }
 
-    static final String INDENT_UNIT = "    ";
+    public static final String INDENT_UNIT = "    ";
 
     /**
      * Riscrive l'indentazione del sottoalbero: elimina i nodi di testo di soli

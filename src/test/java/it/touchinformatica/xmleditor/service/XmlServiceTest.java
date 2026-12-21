@@ -178,6 +178,18 @@ class XmlServiceTest {
         }
 
         @Test
+        @DisplayName("ordina gli attributi per nome senza toccare il resto")
+        void sortsAttributes() throws Exception {
+            String xml = "<root b=\"2\" a=\"1\"><item z=\"9\" a=\"0\">x</item></root>";
+
+            String result = service.sortAttributes(xml, StandardCharsets.UTF_8);
+
+            assertTrue(result.indexOf("a=\"1\"") < result.indexOf("b=\"2\""), result);
+            assertTrue(result.indexOf("a=\"0\"") < result.indexOf("z=\"9\""), result);
+            assertTrue(result.contains(">x</item>"), result);
+        }
+
+        @Test
         @DisplayName("un documento malformato solleva un'eccezione")
         void rejectsMalformedXml() {
             assertThrows(Exception.class, () -> service.prettyPrint("<r><a></r>"));

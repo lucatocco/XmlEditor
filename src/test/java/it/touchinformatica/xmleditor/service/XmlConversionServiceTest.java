@@ -38,6 +38,29 @@ class XmlConversionServiceTest {
     }
 
     @Test
+    @DisplayName("CSV in XML: intestazioni, virgolette e campi vuoti")
+    void csvToXml() {
+        String csv = "name,first name,name\n"
+            + "\"Alpha, A\",\"say \"\"hi\"\"\",x\n"
+            + "Beta,,\n";
+
+        String xml = conversions.csvToXml(csv, "data", "record");
+
+        assertTrue(xml.contains("<data>") && xml.contains("<record>"), xml);
+        assertTrue(xml.contains("<name>Alpha, A</name>"), xml);
+        assertTrue(xml.contains("<first_name>say \"hi\"</first_name>"), xml);
+        assertTrue(xml.contains("<name_2>x</name_2>"), xml);
+        assertTrue(xml.contains("<first_name/>"), xml);
+    }
+
+    @Test
+    @DisplayName("CSV con virgolette non chiuse viene rifiutato")
+    void rejectsUnterminatedCsvQuote() {
+        assertThrows(IllegalArgumentException.class,
+            () -> conversions.csvToXml("a,b\n\"unclosed,2"));
+    }
+
+    @Test
     @DisplayName("XML di righe in CSV con intestazione dai percorsi")
     void xmlToCsv() throws Exception {
         String csv = conversions.xmlToCsv(

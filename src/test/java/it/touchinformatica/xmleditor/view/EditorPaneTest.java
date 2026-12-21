@@ -32,6 +32,36 @@ class EditorPaneTest {
     }
 
     @Test
+    @DisplayName("il breadcrumb segue gli elementi aperti attorno al cursore")
+    void breadcrumbFollowsCaret() {
+        String xml = "<root><a><b>text</b></a></root>";
+
+        var inText = EditorPane.breadcrumbAt(xml, xml.indexOf("text"));
+        assertEquals(java.util.List.of("root", "a", "b"),
+            inText.stream().map(EditorPane.BreadcrumbSegment::name).toList());
+        assertEquals(xml.indexOf("<b>"), inText.get(2).offset());
+
+        var inClose = EditorPane.breadcrumbAt(xml, xml.indexOf("</b>") + 2);
+        assertEquals("b", inClose.get(inClose.size() - 1).name());
+
+        var afterA = EditorPane.breadcrumbAt(xml, xml.indexOf("</root>"));
+        assertEquals(java.util.List.of("root"),
+            afterA.stream().map(EditorPane.BreadcrumbSegment::name).toList());
+    }
+
+    @Test
+    @DisplayName("gli intervalli corrispondenti sono solo i due tag, non il contenuto")
+    void matchingTagRangesAreTheTwoTags() {
+        String xml = "<root><a x=\"1\">text</a></root>";
+
+        var ranges = EditorPane.findMatchingTagRanges(xml, xml.indexOf("text"));
+
+        assertEquals(2, ranges.size());
+        assertEquals("<a x=\"1\">", xml.substring(ranges.get(0)[0], ranges.get(0)[1]));
+        assertEquals("</a>", xml.substring(ranges.get(1)[0], ranges.get(1)[1]));
+    }
+
+    @Test
     @DisplayName("trova l’elemento anche con il cursore nel tag di chiusura")
     void findsElementRangeFromClosingTag() {
         String xml = "<r><a>x</a></r>";
