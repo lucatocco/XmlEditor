@@ -209,13 +209,16 @@ selected is used as-is in that case.
 - **XSLT Transform…** — run an `.xsl`/`.xslt` stylesheet (with optional
   `name=value` parameters) over the current document; only local files are
   loaded, remote includes are blocked.
-- **Compare with File…** — structural diff against another document:
-  added/removed elements, changed text and attributes; double-click jumps
-  to the first element in the current document.
+- **Compare with File…** — structural diff against another document in a
+  filterable table (type, path, current vs. other values); double-click
+  jumps to the element in the current document.
+- **Compare Folders…** — diff two folder trees by relative path, with a
+  summary of same/different/only-left/only-right files.
 - **Batch Validate Folder…** — validate every `.xml` under a folder against
   its matched schema, with a summary dialog and CSV export.
 - **Search in Files…** — recursive text/regex search (case-sensitive option)
-  with clickable results, read line by line.
+  with clickable results, read line by line; after confirming, the same
+  pattern can be replaced in all files (atomically, per file).
 - **Generate Sample from XSD** and **Infer XSD from Document** — a minimal
   valid example from a schema, or a draft schema inferred from a sample.
 - **Sort Attributes** — order every element's attributes by name, leaving the
@@ -231,6 +234,22 @@ with the same name, and expands/collapses the tree by level. Files changed
 on disk while open are reported instead of being silently overwritten, open
 tabs are restored at the next start, and modified documents keep a private
 draft under `~/.xmleditor/drafts` that can be restored after a crash.
+
+**Command line** — the same executable works headless (no GUI is opened):
+
+```bash
+xmleditor --help
+xmleditor validate --schema invoice.xsd invoice.xml
+xmleditor validate --xsd-folder schemas batch.xml
+xmleditor batch-validate --xsd-folder schemas ./documents
+xmleditor format [--in-place] file.xml
+xmleditor minify [--in-place] file.xml
+xmleditor diff left.xml right.xml
+xmleditor xslt --stylesheet style.xsl --param lang=en file.xml
+```
+
+Exit codes: `0` success, `1` validation/diff/transform failure, `2` usage or
+I/O error — suitable for scripts and CI.
 
 ### Indicators
 - **Asterisk in the tab title** (`* file.xml`) when there are unsaved changes

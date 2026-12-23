@@ -44,6 +44,41 @@ class FileSearchServiceTest {
     }
 
     @Test
+    @DisplayName("replace sostituisce in tutti i file e conta occorrenze e file")
+    void replacesInFiles(@TempDir Path dir) throws Exception {
+        Path a = Files.writeString(dir.resolve("a.xml"), "alpha beta alpha");
+        Path b = Files.writeString(dir.resolve("b.txt"), "ALPHA");
+
+        var result = search.replace(dir, "alpha", "gamma", false, false, () -> false);
+
+        assertEquals(2, result.filesChanged());
+        assertEquals(3, result.replacements());
+        assertEquals("gamma beta gamma", Files.readString(a));
+        assertEquals("gamma", Files.readString(b));
+    }
+
+    @Test
+    @DisplayName("replace con regex espande i gruppi di sostituzione")
+    void replaceWithRegexGroups(@TempDir Path dir) throws Exception {
+        Path a = Files.writeString(dir.resolve("a.xml"), "alpha");
+
+        var result = search.replace(dir, "alph(a)", "bet$1", false, true, () -> false);
+
+        assertEquals(1, result.replacements());
+        assertEquals("beta", Files.readString(a));
+    }
+
+    @Test
+    @DisplayName("replace annullato prima della scansione non modifica nulla")
+    void cancelledReplaceChangesNothing(@TempDir Path dir) throws Exception {
+        Path a = Files.writeString(dir.resolve("a.xml"), "alpha");
+
+        assertThrows(OperationCancelledException.class,
+            () -> search.replace(dir, "alpha", "gamma", false, false, () -> true));
+        assertEquals("alpha", Files.readString(a));
+    }
+
+    @Test
     @DisplayName("un token già annullato interrompe la ricerca")
     void cancellationStopsSearch(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve("a.xml"), "hello");

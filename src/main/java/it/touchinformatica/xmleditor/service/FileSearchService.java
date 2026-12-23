@@ -2,6 +2,11 @@ package it.touchinformatica.xmleditor.service;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -67,6 +72,136 @@ public final class FileSearchService {
         });
         if (isCancelled.getAsBoolean()) throw new OperationCancelledException();
         return List.copyOf(results);
+    }
+
+    public record ReplaceResult(int filesChanged, int replacements) {}
+
+    private record PlannedReplacement(Path file, Charset charset, String text, int count) {}
+
+    /**
+     * Sostituisce in tutti i file corrispondenti, come nella ricerca.
+     * Prima raccoglie tutte le modifiche pianificate (se annulli durante la
+     * scansione non viene scritto nulla), poi scrive ogni file in modo
+     * atomico conservando encoding, BOM e permessi POSIX.
+     */
+    public ReplaceResult replace(Path folder, String query, String replacement,
+                                 boolean caseSensitive, boolean regex, BooleanSupplier cancelled)
+            throws IOException, OperationCancelledException {
+        if (query == null || query.isBlank()) return new ReplaceResult(0, 0);
+        if (!Files.isDirectory(folder)) throw new IOException("Not a directory: " + folder);
+        BooleanSupplier isCancelled = cancelled != null ? cancelled : () -> false;
+        int flags = caseSensitive ? 0 : Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
+        Pattern pattern = Pattern.compile(regex ? query : Pattern.quote(query), flags);
+
+        List<PlannedReplacement> planned = new ArrayList<>();
+        Files.walkFileTree(folder, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                if (isCancelled.getAsBoolean()) return FileVisitResult.TERMINATE;
+                if (!attrs.isRegularFile() || attrs.size() > MAX_FILE_BYTES) {
+                    return FileVisitResult.CONTINUE;
+                }
+                try {
+                    PlannedReplacement p = planReplacement(file, pattern, replacement, regex);
+                    if (p != null) planned.add(p);
+                } catch (IOException ignored) {
+                    // File sparito o illeggibile durante la scansione: si prosegue.
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        if (isCancelled.getAsBoolean()) throw new OperationCancelledException();
+
+        int filesChanged = 0;
+        int replacements = 0;
+        for (PlannedReplacement p : planned) {
+            if (isCancelled.getAsBoolean()) throw new OperationCancelledException();
+            writeAtomically(p.file(), p.text(), p.charset());
+            filesChanged++;
+            replacements += p.count();
+        }
+        return new ReplaceResult(filesChanged, replacements);
+    }
+
+    private PlannedReplacement planReplacement(Path file, Pattern pattern, String replacement,
+                                               boolean regex) throws IOException {
+        byte[] bytes = Files.readAllBytes(file);
+        Charset charset = detectCharset(bytes);
+        String text;
+        try {
+            text = decodeStrict(bytes, charset);
+        } catch (CharacterCodingException e) {
+            charset = StandardCharsets.ISO_8859_1;   // accetta qualunque byte, come la ricerca
+            text = new String(bytes, charset);
+        }
+
+        Matcher matcher = pattern.matcher(text);
+        int count = 0;
+        while (matcher.find()) count++;
+        if (count == 0) return null;
+
+        String replaced = regex
+            ? matcher.reset().replaceAll(replacement)
+            : matcher.reset().replaceAll(Matcher.quoteReplacement(replacement));
+        if (!charset.newEncoder().canEncode(replaced)) {
+            throw new IllegalArgumentException(
+                "Replacement is not representable in " + charset.name() + " (" + file + ")");
+        }
+        return new PlannedReplacement(file, charset, replaced, count);
+    }
+
+    private static String decodeStrict(byte[] bytes, Charset charset)
+            throws CharacterCodingException {
+        CharsetDecoder decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT);
+        return decoder.decode(ByteBuffer.wrap(bytes)).toString();
+    }
+
+    private static Charset detectCharset(byte[] bytes) {
+        if (bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF) {
+            return StandardCharsets.UTF_8;
+        }
+        if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE) {
+            return StandardCharsets.UTF_16LE;
+        }
+        if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFE && (bytes[1] & 0xFF) == 0xFF) {
+            return StandardCharsets.UTF_16BE;
+        }
+        String head = new String(bytes, 0, Math.min(bytes.length, 1024), StandardCharsets.ISO_8859_1);
+        Matcher m = Pattern.compile(
+            "<\\?xml[^>]*encoding\\s*=\\s*[\"']([^\"']+)[\"']").matcher(head);
+        if (m.find()) {
+            try {
+                return Charset.forName(m.group(1).trim());
+            } catch (Exception ignored) { }
+        }
+        return StandardCharsets.UTF_8;
+    }
+
+    private static void writeAtomically(Path file, String text, Charset charset) throws IOException {
+        Path dir = file.toAbsolutePath().getParent();
+        Path tmp = Files.createTempFile(dir, ".xmleditor-replace-", ".tmp");
+        try {
+            try {
+                Files.setPosixFilePermissions(tmp, Files.getPosixFilePermissions(file));
+            } catch (IOException | UnsupportedOperationException ignored) { }
+            Files.writeString(tmp, text, charset);
+            try {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     private void searchFile(Path file, String query, boolean caseSensitive, Pattern pattern,

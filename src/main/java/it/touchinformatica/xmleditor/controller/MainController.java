@@ -1,6 +1,7 @@
 package it.touchinformatica.xmleditor.controller;
 
 import it.touchinformatica.xmleditor.model.XmlDocument;
+import it.touchinformatica.xmleditor.service.BatchValidationService;
 import it.touchinformatica.xmleditor.service.FileSearchService;
 import it.touchinformatica.xmleditor.service.OperationCancelledException;
 import it.touchinformatica.xmleditor.service.XmlConversionService;
@@ -1374,14 +1375,7 @@ public class MainController {
         statusBar.setStatus(I18n.t("log.loading", other.getFileName()));
         Thread.ofVirtual().start(() -> {
             try {
-                String raw;
-                Charset charset = detectCharset(other);
-                try {
-                    raw = Files.readString(other, charset);
-                } catch (CharacterCodingException e) {
-                    raw = Files.readString(other, StandardCharsets.ISO_8859_1);
-                }
-                String right = normalizeLineEndings(stripLeadingBom(raw));
+                String right = readTextNormalized(other);
                 var entries = new XmlDiffService().compare(left, right);
                 Platform.runLater(() -> {
                     if (!disposed) showDiffDialog(entries, left);
@@ -1400,22 +1394,248 @@ public class MainController {
         dialog.setTitle(I18n.t("dialog.diff.title"));
         dialog.setHeaderText(I18n.t("dialog.diff.header", entries.size()));
 
-        ListView<String> rows = new ListView<>();
-        entries.forEach(e -> rows.getItems().add(diffLabel(e) + "  " + e.path() + "  " + e.detail()));
-        if (entries.isEmpty()) rows.getItems().add(I18n.t("dialog.diff.none"));
-        VBox.setVgrow(rows, Priority.ALWAYS);
-        dialog.getDialogPane().setContent(rows);
-        dialog.getDialogPane().setPrefWidth(720);
-        dialog.getDialogPane().setPrefHeight(420);
+        TableView<XmlDiffService.DiffEntry> table = new TableView<>();
+        TableColumn<XmlDiffService.DiffEntry, String> typeCol =
+            new TableColumn<>(I18n.t("diff.type"));
+        typeCol.setCellValueFactory(d -> new javafx.beans.property.SimpleStringProperty(diffLabel(d.getValue())));
+        typeCol.setPrefWidth(140);
+        TableColumn<XmlDiffService.DiffEntry, String> pathCol =
+            new TableColumn<>(I18n.t("diff.path"));
+        pathCol.setCellValueFactory(d -> new javafx.beans.property.SimpleStringProperty(d.getValue().path()));
+        pathCol.setPrefWidth(220);
+        TableColumn<XmlDiffService.DiffEntry, String> leftCol =
+            new TableColumn<>(I18n.t("diff.current"));
+        leftCol.setCellValueFactory(d -> new javafx.beans.property.SimpleStringProperty(
+            abbreviateCell(d.getValue().leftValue())));
+        leftCol.setPrefWidth(200);
+        TableColumn<XmlDiffService.DiffEntry, String> rightCol =
+            new TableColumn<>(I18n.t("diff.other"));
+        rightCol.setCellValueFactory(d -> new javafx.beans.property.SimpleStringProperty(
+            abbreviateCell(d.getValue().rightValue())));
+        rightCol.setPrefWidth(200);
+        table.getColumns().addAll(typeCol, pathCol, leftCol, rightCol);
+        table.getItems().setAll(entries);
+        VBox.setVgrow(table, Priority.ALWAYS);
+
+        ComboBox<String> filter = new ComboBox<>();
+        filter.getItems().setAll(
+            I18n.t("diff.filterAll"), I18n.t("diff.added"), I18n.t("diff.removed"),
+            I18n.t("diff.filterChanged"));
+        filter.getSelectionModel().selectFirst();
+        filter.setOnAction(e -> {
+            int choice = filter.getSelectionModel().getSelectedIndex();
+            List<XmlDiffService.DiffEntry> shown = entries.stream()
+                .filter(en -> choice == 0
+                    || (choice == 1 && en.kind() == XmlDiffService.Kind.ADDED)
+                    || (choice == 2 && en.kind() == XmlDiffService.Kind.REMOVED)
+                    || (choice == 3 && en.kind() != XmlDiffService.Kind.ADDED
+                        && en.kind() != XmlDiffService.Kind.REMOVED))
+                .toList();
+            table.getItems().setAll(shown);
+        });
+
+        Label emptyHint = new Label(I18n.t("dialog.diff.none"));
+        emptyHint.setVisible(entries.isEmpty());
+        emptyHint.setManaged(entries.isEmpty());
+
+        dialog.getDialogPane().setContent(new VBox(8, filter, table, emptyHint));
+        dialog.getDialogPane().setPrefWidth(820);
+        dialog.getDialogPane().setPrefHeight(440);
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
 
-        rows.setOnMouseClicked(e -> {
+        table.setOnMouseClicked(e -> {
             if (e.getClickCount() == 2) {
-                int idx = rows.getSelectionModel().getSelectedIndex();
-                if (idx >= 0 && idx < entries.size()) goToDiffEntry(entries.get(idx), leftText);
+                var selected = table.getSelectionModel().getSelectedItem();
+                if (selected != null) goToDiffEntry(selected, leftText);
             }
         });
         dialog.show();
+    }
+
+    private static String abbreviateCell(String value) {
+        if (value == null) return "";
+        String flat = value.replaceAll("\\s+", " ").trim();
+        return flat.length() <= 120 ? flat : flat.substring(0, 117) + "…";
+    }
+
+    private enum FolderDiffKind { SAME, DIFFERENT, ONLY_LEFT, ONLY_RIGHT, TOO_LARGE, ERROR }
+
+    private record FolderDiffRow(String relative, FolderDiffKind kind, int differences,
+                                 String detail, Path targetFile, int line) {}
+
+    public void compareFolders() {
+        DirectoryChooser chooser = new DirectoryChooser();
+        chooser.setTitle(I18n.t("diff.folderCurrent"));
+        if (getCurrentPath() != null && getCurrentPath().getParent() != null) {
+            chooser.setInitialDirectory(getCurrentPath().getParent().toFile());
+        }
+        java.io.File leftDir = chooser.showDialog(owner());
+        if (leftDir == null) return;
+        chooser.setTitle(I18n.t("diff.folderOther"));
+        chooser.setInitialDirectory(leftDir);
+        java.io.File rightDir = chooser.showDialog(owner());
+        if (rightDir == null) return;
+
+        Path leftRoot = leftDir.toPath();
+        Path rightRoot = rightDir.toPath();
+        AtomicBoolean cancel = beginOperation();
+        statusBar.setStatus(I18n.t("log.diffFolderRunning",
+            leftRoot.getFileName() + " ↔ " + rightRoot.getFileName()));
+
+        Thread.ofVirtual().start(() -> {
+            try {
+                Map<String, Path> leftFiles = collectXmlByRelative(leftRoot);
+                Map<String, Path> rightFiles = collectXmlByRelative(rightRoot);
+                java.util.TreeSet<String> relatives = new java.util.TreeSet<>();
+                relatives.addAll(leftFiles.keySet());
+                relatives.addAll(rightFiles.keySet());
+
+                List<FolderDiffRow> rows = new ArrayList<>();
+                for (String relative : relatives) {
+                    if (cancel.get()) throw new OperationCancelledException();
+                    Path left = leftFiles.get(relative);
+                    Path right = rightFiles.get(relative);
+                    if (left == null) {
+                        rows.add(new FolderDiffRow(relative, FolderDiffKind.ONLY_RIGHT,
+                            0, relative, right, 0));
+                    } else if (right == null) {
+                        rows.add(new FolderDiffRow(relative, FolderDiffKind.ONLY_LEFT,
+                            0, relative, left, 0));
+                    } else if (Files.size(left) > MAX_LIVE_TREE_CHARS
+                            || Files.size(right) > MAX_LIVE_TREE_CHARS) {
+                        rows.add(new FolderDiffRow(relative, FolderDiffKind.TOO_LARGE,
+                            0, relative, left, 0));
+                    } else {
+                        try {
+                            String leftText = readTextNormalized(left);
+                            String rightText = readTextNormalized(right);
+                            var entries = new XmlDiffService().compare(leftText, rightText);
+                            if (entries.isEmpty()) {
+                                rows.add(new FolderDiffRow(relative, FolderDiffKind.SAME,
+                                    0, "", left, 0));
+                            } else {
+                                var first = entries.get(0);
+                                rows.add(new FolderDiffRow(relative, FolderDiffKind.DIFFERENT,
+                                    entries.size(), first.path() + "  " + first.detail(),
+                                    left, lineOfDiffEntry(first, leftText)));
+                            }
+                        } catch (OperationCancelledException e) {
+                            throw e;
+                        } catch (Exception e) {
+                            rows.add(new FolderDiffRow(relative, FolderDiffKind.ERROR,
+                                0, String.valueOf(e.getMessage()), left, 0));
+                        }
+                    }
+                }
+                Platform.runLater(() -> {
+                    if (!disposed) showFolderDiffDialog(rows);
+                });
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.operationCancelled"), "warn");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            } catch (IOException e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.xmlError", e.getMessage()), "error");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            } finally {
+                endOperation(cancel);
+            }
+        });
+    }
+
+    private static Map<String, Path> collectXmlByRelative(Path root) throws IOException {
+        Map<String, Path> files = new java.util.TreeMap<>();
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attrs) {
+                if (attrs.isRegularFile()
+                        && file.getFileName().toString()
+                            .toLowerCase(java.util.Locale.ROOT).endsWith(".xml")) {
+                    String relative = root.relativize(file).toString().replace('\\', '/');
+                    files.put(relative, file);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return files;
+    }
+
+    private void showFolderDiffDialog(List<FolderDiffRow> rows) {
+        long different = rows.stream()
+            .filter(r -> r.kind() == FolderDiffKind.DIFFERENT).count();
+        Dialog<Void> dialog = new Dialog<>();
+        dialog.initOwner(owner());
+        dialog.setTitle(I18n.t("diff.folderTitle"));
+        dialog.setHeaderText(I18n.t("diff.folderSummary", rows.size(), different));
+
+        ListView<FolderDiffRow> list = new ListView<>();
+        list.getItems().setAll(rows);
+        list.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(FolderDiffRow row, boolean empty) {
+                super.updateItem(row, empty);
+                if (empty || row == null) {
+                    setText(null);
+                } else {
+                    String symbol = switch (row.kind()) {
+                        case SAME -> "✔";
+                        case DIFFERENT -> "✖";
+                        default -> "⚠";
+                    };
+                    setText(symbol + " " + row.relative() + "  [" + folderDiffLabel(row.kind()) + "]"
+                        + (row.differences() > 0 ? " (" + row.differences() + ")" : "")
+                        + (row.detail() == null || row.detail().isBlank() ? "" : "  " + row.detail()));
+                }
+            }
+        });
+        VBox.setVgrow(list, Priority.ALWAYS);
+        dialog.getDialogPane().setContent(list);
+        dialog.getDialogPane().setPrefWidth(760);
+        dialog.getDialogPane().setPrefHeight(440);
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+
+        list.setOnMouseClicked(e -> {
+            if (e.getClickCount() == 2) {
+                FolderDiffRow row = list.getSelectionModel().getSelectedItem();
+                if (row != null && row.targetFile() != null && openFileAtLineInNewTab != null) {
+                    openFileAtLineInNewTab.accept(row.targetFile(), row.line());
+                    dialog.close();
+                }
+            }
+        });
+        dialog.show();
+    }
+
+    private static String folderDiffLabel(FolderDiffKind kind) {
+        return I18n.t(switch (kind) {
+            case SAME -> "diff.same";
+            case DIFFERENT -> "diff.different";
+            case ONLY_LEFT -> "diff.onlyLeft";
+            case ONLY_RIGHT -> "diff.onlyRight";
+            case TOO_LARGE -> "diff.tooLarge";
+            case ERROR -> "diff.error";
+        });
+    }
+
+    private String readTextNormalized(Path file) throws IOException {
+        Charset charset = detectCharset(file);
+        String raw;
+        try {
+            raw = Files.readString(file, charset);
+        } catch (CharacterCodingException e) {
+            raw = Files.readString(file, StandardCharsets.ISO_8859_1);
+        }
+        return normalizeLineEndings(stripLeadingBom(raw));
     }
 
     private static String diffLabel(XmlDiffService.DiffEntry entry) {
@@ -1429,6 +1649,12 @@ public class MainController {
     }
 
     private void goToDiffEntry(XmlDiffService.DiffEntry entry, String leftText) {
+        int line = lineOfDiffEntry(entry, leftText);
+        if (line > 0) editorPane.goToLine(line);
+    }
+
+    /** Riga (1-based) dell’ennesima occorrenza del tag indicato dal percorso, o 0. */
+    static int lineOfDiffEntry(XmlDiffService.DiffEntry entry, String leftText) {
         String needle = "<" + entry.tag();
         int occurrence = 1;
         // L’indice, se presente, è sull’ultimo segmento del percorso.
@@ -1440,7 +1666,7 @@ public class MainController {
         int idx = 0;
         while (idx < leftText.length()) {
             int at = leftText.indexOf(needle, idx);
-            if (at < 0) return;
+            if (at < 0) return 0;
             int after = at + needle.length();
             if (after < leftText.length()) {
                 char c = leftText.charAt(after);
@@ -1449,13 +1675,13 @@ public class MainController {
                     if (seen == occurrence) {
                         int line = 1;
                         for (int i = 0; i < at; i++) if (leftText.charAt(i) == '\n') line++;
-                        editorPane.goToLine(line);
-                        return;
+                        return line;
                     }
                 }
             }
             idx = at + needle.length();
         }
+        return 0;
     }
 
     private record BatchRow(Path file, String status, Path schema, String detail, int line) {}
@@ -1476,33 +1702,13 @@ public class MainController {
         Thread.ofVirtual().start(() -> {
             List<BatchRow> rows = new ArrayList<>();
             try {
-                List<Path> files = new ArrayList<>();
-                Files.walkFileTree(folder, new SimpleFileVisitor<>() {
-                    @Override
-                    public FileVisitResult visitFile(Path f, java.nio.file.attribute.BasicFileAttributes a) {
-                        if (a.isRegularFile()
-                                && f.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".xml")) {
-                            files.add(f);
-                        }
-                        return FileVisitResult.CONTINUE;
-                    }
-
-                    @Override
-                    public FileVisitResult visitFileFailed(Path f, IOException exc) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                });
-                files.sort(null);
-                int total = files.size();
-                for (int i = 0; i < files.size(); i++) {
-                    if (cancel.get()) throw new OperationCancelledException();
-                    int done = i + 1;
-                    Platform.runLater(() -> {
+                var results = new BatchValidationService(xmlService).validateFolder(
+                    folder, xsdFolderMgr, cancel::get,
+                    (done, total) -> Platform.runLater(() -> {
                         if (!disposed) statusBar.setStatus(
                             I18n.t("log.batchProgress", done, total));
-                    });
-                    rows.add(batchValidateOne(files.get(i)));
-                }
+                    }));
+                results.forEach(r -> rows.add(toBatchRow(r)));
             } catch (OperationCancelledException e) {
                 Platform.runLater(() -> {
                     if (disposed) return;
@@ -1524,32 +1730,14 @@ public class MainController {
         });
     }
 
-    private BatchRow batchValidateOne(Path file) {
-        try {
-            // Solo testata (root/hint) in memoria: il documento si valida da file.
-            var root = detectDocumentRoot(file);
-            String hint = extractSchemaLocationFilename(readHead(file, 8192));
-            var match = xsdFolderMgr.findSchemaFor(root, file.getFileName().toString(), hint);
-            if (match.isEmpty()) {
-                return new BatchRow(file, I18n.t("batch.noSchema"), null,
-                    I18n.t("log.noSchema"), 0);
-            }
-            Path schema = match.get().path();
-            var result = xmlService.validate(file, schema);
-            if (result.valid()) {
-                return new BatchRow(file, I18n.t("batch.valid"), schema, "", 0);
-            }
-            var first = result.errors().stream()
-                .filter(e -> e.severity() != XmlService.Severity.WARNING)
-                .findFirst().orElse(result.errors().isEmpty() ? null : result.errors().get(0));
-            String detail = first == null ? "" : (first.line() > 0 ? "Line " + first.line() + ": " : "")
-                + first.message();
-            String status = result.schemaBroken() ? I18n.t("status.schemaInvalid") : I18n.t("batch.invalid");
-            return new BatchRow(file, status, schema, detail, first == null ? 0 : first.line());
-        } catch (Exception e) {
-            return new BatchRow(file, I18n.t("batch.invalid"), null,
-                String.valueOf(e.getMessage()), 0);
-        }
+    private BatchRow toBatchRow(BatchValidationService.Result result) {
+        String status = switch (result.status()) {
+            case VALID -> I18n.t("batch.valid");
+            case INVALID, ERROR -> I18n.t("batch.invalid");
+            case NO_SCHEMA -> I18n.t("batch.noSchema");
+            case SCHEMA_INVALID -> I18n.t("status.schemaInvalid");
+        };
+        return new BatchRow(result.file(), status, result.schema(), result.detail(), result.line());
     }
 
     private void showBatchDialog(List<BatchRow> rows, Path folder) {
@@ -1671,7 +1859,7 @@ public class MainController {
                 var matches = new FileSearchService().search(
                     folder, query, caseSensitive, useRegex, 500, cancel::get);
                 Platform.runLater(() -> {
-                    if (!disposed) showFileSearchDialog(matches, folder);
+                    if (!disposed) showFileSearchDialog(matches, folder, query, caseSensitive, useRegex);
                 });
             } catch (OperationCancelledException e) {
                 Platform.runLater(() -> {
@@ -1693,7 +1881,8 @@ public class MainController {
         });
     }
 
-    private void showFileSearchDialog(List<FileSearchService.Match> matches, Path folder) {
+    private void showFileSearchDialog(List<FileSearchService.Match> matches, Path folder,
+                                      String query, boolean caseSensitive, boolean useRegex) {
         Dialog<Void> dialog = new Dialog<>();
         dialog.initOwner(owner());
         dialog.setTitle(I18n.t("filesearch.title"));
@@ -1714,7 +1903,61 @@ public class MainController {
             }
         });
         VBox.setVgrow(list, Priority.ALWAYS);
-        dialog.getDialogPane().setContent(list);
+
+        TextField replacementField = new TextField();
+        replacementField.setPromptText(I18n.t("search.replacePrompt"));
+        HBox.setHgrow(replacementField, Priority.ALWAYS);
+        Button btnReplace = new Button(I18n.t("search.replaceAll"));
+        btnReplace.setDisable(matches.isEmpty());
+        btnReplace.setOnAction(e -> {
+            Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+            confirm.initOwner(dialog.getDialogPane().getScene().getWindow());
+            confirm.setTitle(I18n.t("filesearch.replaceAll"));
+            confirm.setHeaderText(I18n.t("filesearch.replaceConfirm", matches.size()));
+            if (confirm.showAndWait().filter(b -> b.getButtonData() == ButtonBar.ButtonData.OK_DONE).isEmpty()) {
+                return;
+            }
+            String replacement = replacementField.getText() == null ? "" : replacementField.getText();
+            AtomicBoolean cancel = beginOperation();
+            btnReplace.setDisable(true);
+            Thread.ofVirtual().start(() -> {
+                try {
+                    var result = new FileSearchService().replace(
+                        folder, query, replacement, caseSensitive, useRegex, cancel::get);
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        logPane.log(I18n.t("filesearch.replaced",
+                            result.replacements(), result.filesChanged()), "ok");
+                        dialog.close();
+                    });
+                } catch (OperationCancelledException ex) {
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        logPane.log(I18n.t("log.operationCancelled"), "warn");
+                        btnReplace.setDisable(false);
+                    });
+                } catch (IllegalArgumentException ex) {
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        logPane.log(useRegex
+                                ? I18n.t("search.invalidRegex", ex.getMessage())
+                                : I18n.t("log.xmlError", ex.getMessage()), "error");
+                        btnReplace.setDisable(false);
+                    });
+                } catch (IOException ex) {
+                    Platform.runLater(() -> {
+                        if (disposed) return;
+                        logPane.log(I18n.t("log.xmlError", ex.getMessage()), "error");
+                        btnReplace.setDisable(false);
+                    });
+                } finally {
+                    endOperation(cancel);
+                }
+            });
+        });
+        HBox replaceRow = new HBox(8, replacementField, btnReplace);
+
+        dialog.getDialogPane().setContent(new VBox(8, list, replaceRow));
         dialog.getDialogPane().setPrefWidth(760);
         dialog.getDialogPane().setPrefHeight(420);
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
@@ -1983,42 +2226,6 @@ public class MainController {
             // documento non ben formato: si prosegue senza radice
         }
         return found[0];
-    }
-
-    /** Come sopra, ma leggendo il file in streaming e fermandosi alla radice. */
-    private static XsdFolderManager.DocumentRoot detectDocumentRoot(Path path) {
-        final XsdFolderManager.DocumentRoot[] found = new XsdFolderManager.DocumentRoot[1];
-        class Stop extends SAXException { }
-
-        try (InputStream in = Files.newInputStream(path)) {
-            InputSource source = new InputSource(in);
-            source.setSystemId(path.toUri().toString());
-            SecureXmlParsing.newSecureSAXParser().parse(source,
-                new DefaultHandler() {
-                    @Override
-                    public void startElement(String uri, String localName, String qName, Attributes atts)
-                            throws SAXException {
-                        String name = (localName != null && !localName.isEmpty()) ? localName : qName;
-                        found[0] = new XsdFolderManager.DocumentRoot(name, uri);
-                        throw new Stop();
-                    }
-                });
-        } catch (Stop e) {
-            // atteso: la radice è stata letta
-        } catch (Exception e) {
-            // documento non leggibile: si prosegue senza radice
-        }
-        return found[0];
-    }
-
-    /** Prime `maxBytes` del file decodificate 1:1 (prologo ASCII), per gli hint di schema. */
-    private static String readHead(Path path, int maxBytes) {
-        try (InputStream in = Files.newInputStream(path)) {
-            byte[] buffer = in.readNBytes(maxBytes);
-            return new String(buffer, StandardCharsets.ISO_8859_1);
-        } catch (IOException e) {
-            return "";
-        }
     }
 
     /**

@@ -35,6 +35,10 @@ class XmlDiffServiceTest {
             && e.path().equals("/r/gone")), () -> entries.toString());
         assertTrue(entries.stream().anyMatch(e -> e.kind() == XmlDiffService.Kind.ADDED
             && e.path().equals("/r/new")), () -> entries.toString());
+        assertTrue(entries.stream().anyMatch(e -> e.kind() == XmlDiffService.Kind.TEXT_CHANGED
+            && "v1".equals(e.leftValue()) && "v2".equals(e.rightValue())), () -> entries.toString());
+        assertTrue(entries.stream().anyMatch(e -> e.kind() == XmlDiffService.Kind.ATTRIBUTE_CHANGED
+            && e.leftValue() == null && "9".equals(e.rightValue())), () -> entries.toString());
     }
 
     @Test

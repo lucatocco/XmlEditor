@@ -1,5 +1,6 @@
 package it.touchinformatica.xmleditor;
 
+import it.touchinformatica.xmleditor.cli.CliRunner;
 import it.touchinformatica.xmleditor.view.MainStage;
 import javafx.application.Application;
 import javafx.stage.Stage;
@@ -24,6 +25,11 @@ public class MainApp extends Application {
     }
 
     public static void main(String[] args) {
+        // Modalità a riga di comando: niente avvio JavaFX, codice di uscita dedicato.
+        if (CliRunner.isCli(args)) {
+            System.exit(CliRunner.run(args));
+            return;
+        }
         launch(args);
     }
 }

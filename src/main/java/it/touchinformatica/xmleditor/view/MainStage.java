@@ -476,6 +476,7 @@ public class MainStage {
         MenuItem miXslt       = menuItem(I18n.t("menu.xml.xslt"), null, () -> withActive(s -> s.getController().showXsltDialog()));
         MenuItem miCancelOp   = menuItem(I18n.t("menu.xml.cancelOperation"), "Esc", () -> withActive(s -> s.getController().cancelRunningOperation()));
         MenuItem miDiff       = menuItem(I18n.t("menu.xml.diff"), null, () -> withActive(s -> s.getController().compareWithFile()));
+        MenuItem miDiffFolder = menuItem(I18n.t("menu.xml.diffFolder"), null, () -> withActive(s -> s.getController().compareFolders()));
         MenuItem miBatch      = menuItem(I18n.t("menu.xml.batchValidate"), null, () -> withActive(s -> s.getController().batchValidateFolder()));
         MenuItem miSearchFiles = menuItem(I18n.t("menu.xml.searchFiles"), null, () -> withActive(s -> s.getController().searchInFiles()));
         MenuItem miSample     = menuItem(I18n.t("menu.xml.sampleFromXsd"), null, () -> withActive(s -> s.getController().generateSampleFromXsd()));
@@ -497,7 +498,7 @@ public class MainStage {
             new SeparatorMenuItem(),
             miXsd, miValida, miBatch,
             new SeparatorMenuItem(),
-            miXPath, miXslt, miDiff, miSearchFiles, miSample, miInfer,
+            miXPath, miXslt, miDiff, miDiffFolder, miSearchFiles, miSample, miInfer,
             new SeparatorMenuItem(),
             menuConvert,
             miCancelOp

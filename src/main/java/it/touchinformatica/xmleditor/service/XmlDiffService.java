@@ -22,8 +22,16 @@ public final class XmlDiffService {
 
     public enum Kind { ADDED, REMOVED, TAG_CHANGED, TEXT_CHANGED, ATTRIBUTE_CHANGED }
 
-    /** Una differenza: percorso XPath-ish, dettaglio testuale e nome tag per la navigazione. */
-    public record DiffEntry(Kind kind, String path, String detail, String tag) {}
+    /**
+     * Una differenza: percorso XPath-ish, dettaglio testuale, nome tag per la
+     * navigazione e valori sinistro/destro (null dal lato assente).
+     */
+    public record DiffEntry(Kind kind, String path, String detail, String tag,
+                            String leftValue, String rightValue) {
+        public DiffEntry(Kind kind, String path, String detail, String tag) {
+            this(kind, path, detail, tag, null, null);
+        }
+    }
 
     public List<DiffEntry> compare(String leftXml, String rightXml) throws Exception {
         if (leftXml.length() > XmlService.MAX_DOM_CHARS
@@ -41,7 +49,8 @@ public final class XmlDiffService {
     private void compareElements(Element left, Element right, String path, List<DiffEntry> out) {
         if (!qName(left).equals(qName(right))) {
             out.add(new DiffEntry(Kind.TAG_CHANGED, path,
-                displayName(left) + " -> " + displayName(right), displayName(left)));
+                displayName(left) + " -> " + displayName(right), displayName(left),
+                displayName(left), displayName(right)));
             return;
         }
 
@@ -55,7 +64,7 @@ public final class XmlDiffService {
             String rv = rightAttrs.get(name);
             if (!Objects.equals(lv, rv)) {
                 out.add(new DiffEntry(Kind.ATTRIBUTE_CHANGED, path + "/@" + name,
-                    "@" + name + ": " + show(lv) + " -> " + show(rv), displayName(left)));
+                    "@" + name + ": " + show(lv) + " -> " + show(rv), displayName(left), lv, rv));
             }
         }
 
@@ -64,7 +73,7 @@ public final class XmlDiffService {
         if (!leftText.equals(rightText)) {
             out.add(new DiffEntry(Kind.TEXT_CHANGED, path,
                 "\"" + abbreviate(leftText) + "\" -> \"" + abbreviate(rightText) + "\"",
-                displayName(left)));
+                displayName(left), leftText, rightText));
         }
 
         List<Element> leftChildren = childElements(left);
@@ -87,10 +96,10 @@ public final class XmlDiffService {
                 String childPath = path + segment;
                 if (le == null) {
                     out.add(new DiffEntry(Kind.ADDED, childPath,
-                        "+ " + displayName(re), displayName(re)));
+                        "+ " + displayName(re), displayName(re), null, summarize(re)));
                 } else if (re == null) {
                     out.add(new DiffEntry(Kind.REMOVED, childPath,
-                        "- " + displayName(le), displayName(le)));
+                        "- " + displayName(le), displayName(le), summarize(le), null));
                 } else {
                     compareElements(le, re, childPath, out);
                 }
@@ -159,6 +168,19 @@ public final class XmlDiffService {
             }
         }
         return sb.toString().replaceAll("\\s+", " ").trim();
+    }
+
+    /** Sintesi di un elemento aggiunto/rimosso per la colonna destra/sinistra del diff. */
+    private static String summarize(Element e) {
+        String text = directText(e);
+        String attrs = attributes(e).entrySet().stream()
+            .limit(3)
+            .map(en -> en.getKey() + "=\"" + en.getValue() + "\"")
+            .reduce((a, b) -> a + " " + b).orElse("");
+        StringBuilder sb = new StringBuilder(displayName(e));
+        if (!attrs.isEmpty()) sb.append(' ').append(attrs);
+        if (!text.isEmpty()) sb.append(" = ").append(text);
+        return sb.toString();
     }
 
     private static String show(String value) {
