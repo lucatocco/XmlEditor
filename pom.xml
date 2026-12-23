@@ -60,6 +60,28 @@
             <artifactId>richtextfx</artifactId>
             <version>0.11.3</version>
         </dependency>
+        <!-- Jing: validazione RELAX NG (.rng/.rnc). Saxon escluso: non vogliamo
+             che il vecchio motore Saxon 8.7 sostituisca il TransformerFactory JDK (XSLT). -->
+        <dependency>
+            <groupId>com.thaiopensource</groupId>
+            <artifactId>jing</artifactId>
+            <version>20091111</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>net.sf.saxon</groupId>
+                    <artifactId>saxon</artifactId>
+                </exclusion>
+                <!-- Il vecchio Xerces hijackerebbe le factory JAXP del JDK -->
+                <exclusion>
+                    <groupId>xerces</groupId>
+                    <artifactId>xercesImpl</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>xml-apis</groupId>
+                    <artifactId>xml-apis</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
     </dependencies>
 
     <build>

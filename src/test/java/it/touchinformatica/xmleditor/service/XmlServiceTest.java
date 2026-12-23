@@ -661,6 +661,66 @@ class XmlServiceTest {
         }
 
         @Test
+        @DisplayName("un DTD locale valida il documento (stringa e file)")
+        void validatesAgainstDtd(@TempDir Path dir) throws Exception {
+            Path dtd = Files.writeString(dir.resolve("nota.dtd"), """
+                <!ELEMENT nota (testo)>
+                <!ELEMENT testo (#PCDATA)>
+                <!ATTLIST nota lang CDATA #IMPLIED>
+                """);
+
+            assertTrue(service.validate("<nota><testo>x</testo></nota>", dtd).valid());
+            var invalid = service.validate("<nota><altro>x</altro></nota>", dtd);
+            assertFalse(invalid.valid());
+            assertFalse(invalid.schemaBroken(), () -> "errori: " + invalid.errors());
+
+            Path xml = Files.writeString(dir.resolve("doc.xml"), "<nota><testo>x</testo></nota>");
+            assertTrue(service.validate(xml, dtd).valid());
+        }
+
+        @Test
+        @DisplayName("un DTD malformato è riportato come schema rotto")
+        void brokenDtdIsSchemaProblem(@TempDir Path dir) throws Exception {
+            Path dtd = Files.writeString(dir.resolve("bad.dtd"), "<!ELEMENT nota (testo>");
+
+            var result = service.validate("<nota><testo>x</testo></nota>", dtd);
+
+            assertFalse(result.valid());
+            assertTrue(result.schemaBroken(), () -> "errori: " + result.errors());
+        }
+
+        @Test
+        @DisplayName("RELAX NG in sintassi XML e compatta")
+        void validatesRelaxNg(@TempDir Path dir) throws Exception {
+            Path rng = Files.writeString(dir.resolve("s.rng"), """
+                <grammar xmlns="http://relaxng.org/ns/structure/1.0">
+                  <start><element name="root"><element name="a" datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes"><data type="string"/></element></element></start>
+                </grammar>
+                """);
+            Path rnc = Files.writeString(dir.resolve("s.rnc"),
+                "start = element root { element a { xsd:string } }\n");
+
+            assertTrue(service.validate("<root><a>x</a></root>", rng).valid());
+            assertFalse(service.validate("<root><b>x</b></root>", rng).valid());
+            assertTrue(service.validate("<root><a>x</a></root>", rnc).valid());
+            assertFalse(service.validate("<root/>", rnc).valid());
+
+            Path xml = Files.writeString(dir.resolve("doc.xml"), "<root><a>x</a></root>");
+            assertTrue(service.validate(xml, rng).valid());
+        }
+
+        @Test
+        @DisplayName("una grammatica RELAX NG rotta è riportata come schema rotto")
+        void brokenRelaxNgIsSchemaProblem(@TempDir Path dir) throws Exception {
+            Path rng = Files.writeString(dir.resolve("bad.rng"), "<grammar><start>");
+
+            var result = service.validate("<root/>", rng);
+
+            assertFalse(result.valid());
+            assertTrue(result.schemaBroken(), () -> "errori: " + result.errors());
+        }
+
+        @Test
         @DisplayName("un'entità esterna non viene risolta durante la validazione (XXE)")
         void doesNotResolveExternalEntities(@TempDir Path dir) throws Exception {
             Path secret = Files.writeString(dir.resolve("secret.txt"), "SECRET_VALUE");

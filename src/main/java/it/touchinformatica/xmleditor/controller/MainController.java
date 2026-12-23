@@ -2127,7 +2127,8 @@ public class MainController {
     public void loadXsd() {
         FileChooser fc = new FileChooser();
         fc.setTitle(I18n.t("filechooser.loadXsd"));
-        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(I18n.t("filter.xsd"), "*.xsd"));
+        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(
+            I18n.t("filter.schema"), "*.xsd", "*.dtd", "*.rng", "*.rnc"));
         xsdFolderMgr.getXsdFolder().ifPresent(f -> fc.setInitialDirectory(f.toFile()));
         File file = fc.showOpenDialog(owner());
         if (file == null) return;
@@ -2425,7 +2426,8 @@ public class MainController {
         btnBrowse.setOnAction(e -> {
             FileChooser fc = new FileChooser();
             fc.setTitle(I18n.t("filechooser.loadXsd"));
-            fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(I18n.t("filter.xsd"), "*.xsd"));
+            fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(
+            I18n.t("filter.schema"), "*.xsd", "*.dtd", "*.rng", "*.rnc"));
             if (currentDoc != null && currentDoc.getFilePath() != null) {
                 File parent = currentDoc.getFilePath().toAbsolutePath().getParent().toFile();
                 if (parent.isDirectory()) fc.setInitialDirectory(parent);

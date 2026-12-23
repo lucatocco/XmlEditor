@@ -11,10 +11,12 @@ import org.xml.sax.ErrorHandler;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import org.xml.sax.SAXParseException;
+import org.xml.sax.XMLReader;
 
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.SAXParserFactory;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
@@ -37,9 +39,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
 
 /**
  * Servizio per operazioni XML: pretty print e validazione XSD.
@@ -980,20 +985,52 @@ public class XmlService {
      * @param xsdPath   path del file .xsd
      * @return ValidationResult con lista errori
      */
-    public ValidationResult validate(String xmlText, Path xsdPath) {
-        CompiledSchema compiled = compileSchemaCached(xsdPath, xsdNameOf(xsdPath));
-        if (compiled.schema() == null) {
-            return new ValidationResult(false, compiled.problems());
-        }
-        return validateDocument(compiled, new StreamSource(new StringReader(xmlText)));
+    public ValidationResult validate(String xmlText, Path grammarPath) {
+        return switch (grammarExtension(grammarPath)) {
+            case "dtd" -> validateDtd(() -> xmlText, grammarPath);
+            case "rng" -> validateRelaxNg(() -> new InputSource(new StringReader(xmlText)), grammarPath, false);
+            case "rnc" -> validateRelaxNg(() -> new InputSource(new StringReader(xmlText)), grammarPath, true);
+            case "sch" -> schematronUnsupported(grammarPath);
+            default -> {
+                CompiledSchema compiled = compileSchemaCached(grammarPath, xsdNameOf(grammarPath));
+                if (compiled.schema() == null) {
+                    yield new ValidationResult(false, compiled.problems());
+                }
+                yield validateDocument(compiled, new StreamSource(new StringReader(xmlText)));
+            }
+        };
     }
 
     /**
      * Valida un file XML letto in streaming (niente stringa completa in
      * memoria): utile per batch e documenti grandi. L’encoding è quello
-     * dichiarato dal documento/BOM, letto dal parser.
+     * dichiarato dal documento/BOM, letto dal parser. La grammatica può
+     * essere XSD (`.xsd`), DTD (`.dtd`) o RELAX NG (`.rng`/`.rnc`).
      */
-    public ValidationResult validate(Path xmlPath, Path xsdPath) {
+    public ValidationResult validate(Path xmlPath, Path grammarPath) {
+        return switch (grammarExtension(grammarPath)) {
+            case "dtd" -> validateDtd(() -> {
+                try {
+                    return readTextForDtd(xmlPath);
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }, grammarPath);
+            case "rng", "rnc" -> validateRelaxNg(() -> {
+                try {
+                    InputSource source = new InputSource(Files.newInputStream(xmlPath));
+                    source.setSystemId(xmlPath.toUri().toString());
+                    return source;
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }, grammarPath, grammarExtension(grammarPath).equals("rnc"));
+            case "sch" -> schematronUnsupported(grammarPath);
+            default -> validateXsdFromPath(xmlPath, grammarPath);
+        };
+    }
+
+    private ValidationResult validateXsdFromPath(Path xmlPath, Path xsdPath) {
         CompiledSchema compiled = compileSchemaCached(xsdPath, xsdNameOf(xsdPath));
         if (compiled.schema() == null) {
             return new ValidationResult(false, compiled.problems());
@@ -1007,6 +1044,378 @@ public class XmlService {
             errors.add(new ValidationError(0, 0, e.getMessage(), Severity.FATAL, null));
             return new ValidationResult(false, errors);
         }
+    }
+
+    private static String grammarExtension(Path grammarPath) {
+        if (grammarPath == null || grammarPath.getFileName() == null) return "";
+        String name = grammarPath.getFileName().toString().toLowerCase(Locale.ROOT);
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 && dot + 1 < name.length() ? name.substring(dot + 1) : "";
+    }
+
+    private ValidationResult schematronUnsupported(Path grammarPath) {
+        // Jing/Schematron richiederebbe Saxon: non lo includiamo per non
+        // sostituire il TransformerFactory JDK usato dalle trasformazioni XSLT.
+        return new ValidationResult(false, List.of(new ValidationError(0, 0,
+            "Schematron (.sch) validation is not supported by this build",
+            Severity.FATAL, xsdNameOf(grammarPath))));
+    }
+
+    /**
+     * Validazione DTD con parser SAX validante. Il documento viene validato
+     * contro la grammatica scelta iniettando/sostituendo la dichiarazione
+     * DOCTYPE con un riferimento al solo file DTD scelto (o a include locali
+     * suoi nella stessa cartella): niente DTD remoti arbitrari.
+     */
+    private ValidationResult validateDtd(Supplier<String> textSupplier, Path dtdPath) {
+        String dtdName = xsdNameOf(dtdPath);
+        Path dtdAbs = dtdPath.toAbsolutePath().normalize();
+        String dtdUri = dtdAbs.toUri().toString();
+        Path dtdDir = dtdAbs.getParent();
+        List<ValidationError> errors = new ArrayList<>();
+
+        ErrorHandler handler = new ErrorHandler() {
+            @Override public void warning(SAXParseException e) {
+                errors.add(toError(e, Severity.WARNING, dtdUri, dtdName));
+            }
+            @Override public void error(SAXParseException e) {
+                errors.add(toError(e, Severity.ERROR, dtdUri, dtdName));
+            }
+            @Override public void fatalError(SAXParseException e) throws SAXException {
+                errors.add(toError(e, Severity.FATAL, dtdUri, dtdName));
+                throw e;
+            }
+        };
+
+        try {
+            SAXParserFactory factory = SAXParserFactory.newInstance();
+            factory.setNamespaceAware(true);
+            factory.setValidating(true);
+            factory.setXIncludeAware(false);
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            // Niente load-external-dtd=false: qui il subset esterno va letto (lo confina il resolver).
+
+            XMLReader reader = factory.newSAXParser().getXMLReader();
+            try {
+                reader.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "file");
+            } catch (SAXException ignored) { }
+            reader.setContentHandler(new org.xml.sax.helpers.DefaultHandler());
+            reader.setErrorHandler(handler);
+            reader.setEntityResolver((publicId, systemId) -> {
+                Path resolved = resolveLocalDependency(dtdDir, systemId);
+                // Il systemId dichiarato viene risolto contro la base del documento
+                // (spesso assente): il nome file della grammatica scelta è il match.
+                boolean isChosen = resolved != null && dtdAbs.getFileName() != null
+                    && (resolved.equals(dtdAbs)
+                        || resolved.getFileName().toString().equals(dtdAbs.getFileName().toString()));
+                if (resolved != null && dtdDir != null
+                        && (isChosen
+                            || (resolved.startsWith(dtdDir) && Files.isRegularFile(resolved)))) {
+                    Path toOpen = isChosen ? dtdAbs : resolved;
+                    InputSource resolvedSource = new InputSource(Files.newInputStream(toOpen));
+                    resolvedSource.setSystemId(toOpen.toUri().toString());
+                    return resolvedSource;
+                }
+                return new InputSource(new StringReader(""));
+            });
+
+            String injected = injectDoctype(textSupplier.get(),
+                dtdName == null ? "grammar.dtd" : dtdName);
+            reader.parse(new InputSource(new StringReader(injected)));
+        } catch (Exception e) {
+            if (errors.stream().noneMatch(ValidationError::fatal)) {
+                Throwable cause = e instanceof java.io.UncheckedIOException uioe ? uioe.getCause() : e;
+                errors.add(new ValidationError(0, 0,
+                    String.valueOf(cause.getMessage()), Severity.FATAL, null));
+            }
+        }
+        boolean schemaBroken = errors.stream().anyMatch(ValidationError::inSchema);
+        if (schemaBroken) return new ValidationResult(false, errors);
+        boolean invalid = errors.stream().anyMatch(e -> e.severity() != Severity.WARNING);
+        return invalid ? new ValidationResult(false, errors) : new ValidationResult(true, errors);
+    }
+
+    /**
+     * Inserisce (o sostituisce) la dichiarazione DOCTYPE con un riferimento
+     * SYSTEM al DTD scelto, così il parser validante usa quella grammatica
+     * anche quando il documento non dichiara alcun DOCTYPE.
+     */
+    static String injectDoctype(String xml, String systemId) {
+        int i = 0;
+        int n = xml.length();
+        while (i < n) {
+            int lt = xml.indexOf('<', i);
+            if (lt < 0) return xml;
+            if (xml.startsWith("<?", lt)) {
+                int end = xml.indexOf("?>", lt + 2);
+                if (end < 0) return xml;
+                i = end + 2;
+                continue;
+            }
+            if (xml.startsWith("<!--", lt)) {
+                int end = xml.indexOf("-->", lt + 4);
+                if (end < 0) return xml;
+                i = end + 3;
+                continue;
+            }
+            if (xml.startsWith("<!DOCTYPE", lt)) {
+                int end = doctypeEnd(xml, lt);
+                if (end < 0) return xml;
+                String root = rootNameAfter(xml, end);
+                if (root == null) return xml;
+                String decl = "<!DOCTYPE " + root + " SYSTEM \"" + systemId + "\">";
+                return xml.substring(0, lt) + decl + xml.substring(end);
+            }
+            if (xml.startsWith("<!", lt)) {
+                int end = xml.indexOf('>', lt + 2);
+                if (end < 0) return xml;
+                i = end + 1;
+                continue;
+            }
+            String root = rootNameAt(xml, lt);
+            if (root == null) return xml;
+            String decl = "<!DOCTYPE " + root + " SYSTEM \"" + systemId + "\">\n";
+            return xml.substring(0, lt) + decl + xml.substring(lt);
+        }
+        return xml;
+    }
+
+    private static int doctypeEnd(String xml, int start) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = start; i < xml.length(); i++) {
+            char c = xml.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth = Math.max(0, depth - 1);
+            } else if (c == '>' && depth == 0) {
+                return i + 1;
+            }
+        }
+        return -1;
+    }
+
+    private static String rootNameAfter(String xml, int from) {
+        int lt = xml.indexOf('<', from);
+        return lt < 0 ? null : rootNameAt(xml, lt);
+    }
+
+    private static String rootNameAt(String xml, int lt) {
+        int i = lt + 1;
+        if (i >= xml.length() || xml.charAt(i) == '/') return null;
+        int start = i;
+        while (i < xml.length()) {
+            char c = xml.charAt(i);
+            if (Character.isWhitespace(c) || c == '>' || c == '/' || c == '<') break;
+            i++;
+        }
+        return i > start ? xml.substring(start, i) : null;
+    }
+
+    private static String readTextForDtd(Path file) throws IOException {
+        Charset charset = detectCharsetForDtd(file);
+        try {
+            return Files.readString(file, charset);
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return Files.readString(file, StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    private static Charset detectCharsetForDtd(Path file) {
+        byte[] head;
+        try (InputStream in = Files.newInputStream(file)) {
+            head = in.readNBytes(1024);
+        } catch (IOException e) {
+            return StandardCharsets.UTF_8;
+        }
+        if (head.length >= 3
+                && (head[0] & 0xFF) == 0xEF && (head[1] & 0xFF) == 0xBB && (head[2] & 0xFF) == 0xBF) {
+            return StandardCharsets.UTF_8;
+        }
+        if (head.length >= 2 && (head[0] & 0xFF) == 0xFF && (head[1] & 0xFF) == 0xFE) {
+            return StandardCharsets.UTF_16LE;
+        }
+        if (head.length >= 2 && (head[0] & 0xFF) == 0xFE && (head[1] & 0xFF) == 0xFF) {
+            return StandardCharsets.UTF_16BE;
+        }
+        String declaration = new String(head, StandardCharsets.ISO_8859_1);
+        Matcher m = java.util.regex.Pattern.compile(
+            "<\\?xml[^>]*encoding\\s*=\\s*[\"']([^\"']+)[\"']").matcher(declaration);
+        if (m.find()) {
+            try {
+                return Charset.forName(m.group(1).trim());
+            } catch (Exception ignored) { }
+        }
+        return StandardCharsets.UTF_8;
+    }
+
+    private static Path resolveLocalDependency(Path baseDir, String systemId) {
+        if (systemId == null || systemId.isBlank() || baseDir == null) return null;
+        try {
+            URI uri = URI.create(systemId);
+            if (uri.getScheme() != null && !"file".equalsIgnoreCase(uri.getScheme())) return null;
+            Path path = uri.getScheme() == null ? baseDir.resolve(systemId) : Path.of(uri);
+            return path.toAbsolutePath().normalize();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static ValidationError toError(SAXParseException e, Severity severity,
+                                           String dtdUri, String dtdName) {
+        boolean inSchema = e.getSystemId() != null && e.getSystemId().equals(dtdUri);
+        return new ValidationError(Math.max(0, e.getLineNumber()),
+            Math.max(0, e.getColumnNumber()), e.getMessage(), severity,
+            inSchema ? dtdName : null);
+    }
+
+    /** Validazione RELAX NG via Jing (sintassi XML `.rng` o compatta `.rnc`). */
+    private ValidationResult validateRelaxNg(Supplier<InputSource> sourceSupplier,
+                                             Path grammarPath, boolean compact) {
+        String grammarName = xsdNameOf(grammarPath);
+        List<ValidationError> schemaErrors = new ArrayList<>();
+        ErrorHandler schemaCollector = new ErrorHandler() {
+            @Override public void warning(SAXParseException e) {
+                schemaErrors.add(schemaProblem(e, Severity.WARNING, grammarName));
+            }
+            @Override public void error(SAXParseException e) {
+                schemaErrors.add(schemaProblem(e, Severity.FATAL, grammarName));
+            }
+            @Override public void fatalError(SAXParseException e) throws SAXException {
+                schemaErrors.add(schemaProblem(e, Severity.FATAL, grammarName));
+                throw e;
+            }
+        };
+
+        Object schema;
+        try {
+            Object propertyMap = jingPropertyMap(schemaCollector);
+            InputSource schemaSource = new InputSource(Files.newInputStream(grammarPath));
+            schemaSource.setSystemId(grammarPath.toUri().toString());
+            schema = jingCreateSchema(schemaSource, propertyMap, compact);
+        } catch (Exception e) {
+            Throwable cause = unwrapJing(e);
+            if (schemaErrors.stream().noneMatch(ValidationError::fatal)) {
+                String message = cause.getMessage() == null || cause.getMessage().isBlank()
+                    ? String.valueOf(cause) : cause.getMessage();
+                schemaErrors.add(new ValidationError(0, 0, message,
+                    Severity.FATAL, grammarName));
+            }
+            return new ValidationResult(false, schemaErrors);
+        }
+        if (schemaErrors.stream().anyMatch(ValidationError::fatal)) {
+            return new ValidationResult(false, schemaErrors);
+        }
+
+        List<ValidationError> errors = new ArrayList<>(schemaErrors);
+        ErrorHandler docCollector = new ErrorHandler() {
+            @Override public void warning(SAXParseException e) {
+                errors.add(documentProblem(e, Severity.WARNING));
+            }
+            @Override public void error(SAXParseException e) {
+                errors.add(documentProblem(e, Severity.ERROR));
+            }
+            @Override public void fatalError(SAXParseException e) throws SAXException {
+                errors.add(documentProblem(e, Severity.FATAL));
+                throw e;
+            }
+        };
+
+        InputStream opened = null;
+        try {
+            Object validator = jingCreateValidator(schema, jingPropertyMap(docCollector));
+
+            SAXParserFactory factory = SAXParserFactory.newInstance();
+            factory.setNamespaceAware(true);
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+
+            XMLReader reader = factory.newSAXParser().getXMLReader();
+            try {
+                reader.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            } catch (SAXException ignored) { }
+            reader.setContentHandler(
+                (org.xml.sax.ContentHandler) jingInvoke(validator, "getContentHandler"));
+            reader.setDTDHandler(
+                (org.xml.sax.DTDHandler) jingInvoke(validator, "getDTDHandler"));
+            reader.setErrorHandler(docCollector);
+
+            InputSource document = sourceSupplier.get();
+            if (document.getByteStream() instanceof InputStream in) opened = in;
+            reader.parse(document);
+        } catch (Exception e) {
+            if (errors.stream().noneMatch(ValidationError::fatal)) {
+                Throwable cause = unwrapJing(
+                    e instanceof java.io.UncheckedIOException uioe ? uioe.getCause() : e);
+                errors.add(new ValidationError(0, 0,
+                    String.valueOf(cause.getMessage()), Severity.FATAL, null));
+            }
+        } finally {
+            if (opened != null) {
+                try { opened.close(); } catch (IOException ignored) { }
+            }
+        }
+        boolean invalid = errors.stream().anyMatch(e -> e.severity() != Severity.WARNING);
+        return invalid ? new ValidationResult(false, errors) : new ValidationResult(true, errors);
+    }
+
+    // Jing viene usato via reflection: il suo jar non espone un nome di modulo
+    // automatico valido (provider JARV mancante), quindi non può stare in
+    // `requires` di module-info. A runtime è nel fat jar come le altre dipendenze.
+    private static Object jingPropertyMap(ErrorHandler handler) throws Exception {
+        Class<?> builderClass = Class.forName("com.thaiopensource.util.PropertyMapBuilder");
+        Object builder = builderClass.getConstructor().newInstance();
+        Object errorHandlerId = Class
+            .forName("com.thaiopensource.validate.ValidateProperty")
+            .getField("ERROR_HANDLER").get(null);
+        builderClass.getMethod("put",
+                Class.forName("com.thaiopensource.util.PropertyId"), Object.class)
+            .invoke(builder, errorHandlerId, handler);
+        return builderClass.getMethod("toPropertyMap").invoke(builder);
+    }
+
+    private static Object jingCreateSchema(InputSource source, Object propertyMap, boolean compact)
+            throws Exception {
+        Class<?> readerClass = Class.forName(compact
+            ? "com.thaiopensource.validate.rng.CompactSchemaReader"
+            : "com.thaiopensource.validate.rng.SAXSchemaReader");
+        Object reader = readerClass.getMethod("getInstance").invoke(null);
+        return readerClass.getMethod("createSchema", InputSource.class,
+                Class.forName("com.thaiopensource.util.PropertyMap"))
+            .invoke(reader, source, propertyMap);
+    }
+
+    private static Object jingCreateValidator(Object schema, Object propertyMap) throws Exception {
+        return schema.getClass().getMethod("createValidator",
+                Class.forName("com.thaiopensource.util.PropertyMap"))
+            .invoke(schema, propertyMap);
+    }
+
+    private static Object jingInvoke(Object target, String method) throws Exception {
+        try {
+            return target.getClass().getMethod(method).invoke(target);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getTargetException();
+            if (cause instanceof Exception ex) throw ex;
+            throw new RuntimeException(cause);
+        }
+    }
+
+    private static Throwable unwrapJing(Throwable throwable) {
+        Throwable current = throwable;
+        while (current instanceof java.lang.reflect.InvocationTargetException ite
+                && ite.getTargetException() != null) {
+            current = ite.getTargetException();
+        }
+        return current;
     }
 
     private ValidationResult validateDocument(CompiledSchema compiled, StreamSource source) {

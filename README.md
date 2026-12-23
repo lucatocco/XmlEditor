@@ -168,9 +168,9 @@ Each tab is an independent session with its own editor, tree, log and document s
 |--------|----------|
 | Pretty Print | Ctrl+P |
 | Minify | Ctrl+Shift+P |
-| Validate against XSD | Ctrl+E |
+| Validate (XSD/DTD/RELAX NG) | Ctrl+E |
 | Set XSD folder | XML menu |
-| Load a single XSD | XML menu |
+| Load a single schema | XML menu |
 | XSD folder info | XML menu |
 
 **Pretty Print** rebuilds the indentation from scratch, so running it repeatedly always
@@ -183,7 +183,8 @@ validation usually runs without asking anything. The folder is indexed once — 
 schema's `targetNamespace` and the root elements it declares — and the document is
 matched against it, from the most reliable criterion to the weakest:
 
-1. a schema loaded manually for the current session (Load Single XSD)
+1. a schema loaded manually for the current session (Load Single Schema —
+   `.xsd`, `.dtd`, `.rng` or `.rnc`; folder matching above remains XSD-only)
 2. the file named in the document's `xsi:schemaLocation` / `noNamespaceSchemaLocation`
 3. **the schema whose `targetNamespace` is the namespace of the document's root
    element** — an exact match, version included
@@ -202,7 +203,7 @@ repeats it (`urn:CBI:xsd:CBIBdyPaymentRequest.00.04.00`), criterion 3 identifies
 right schema even when the XML file is named after the transaction rather than the
 format. The XSD folder is remembered across restarts.
 
-**Loading an XSD from anywhere** (`XML → Load Single XSD…`, or *Browse…* in the
+**Loading an XSD from anywhere** (`XML → Load Single Schema…`, or *Browse…* in the
 schema picker) also copies it into the configured XSD folder, together with every
 schema it reaches through `xs:import`, `xs:include` or `xs:redefine`, recursively.
 The relative folder layout is preserved from the common ancestor of the files, so
@@ -210,6 +211,13 @@ relative `schemaLocation` values keep working; the folder is indexed recursively
 so imported schemas in subfolders stay discoverable. Remote imports (`http…`) are
 skipped with a warning, and a failed copy never blocks validation — the file you
 selected is used as-is in that case.
+
+**Other grammars** — a manually loaded `.dtd` validates with a validating
+parser restricted to that local file (plus its local includes), and
+`.rng`/`.rnc` validate via Jing (RELAX NG). Errors land in the same
+Problems panel; a broken grammar is reported as a schema problem. The CLI
+`validate`/batch flows accept the same grammar files via `--schema`.
+(Schematron `.sch` is not supported in this build.)
 
 **Schema completion** — while typing a tag, attribute or enumerated value
 (or with Ctrl+Space), suggestions come from the selected XSD, following
