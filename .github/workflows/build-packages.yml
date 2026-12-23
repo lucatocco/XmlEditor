@@ -388,6 +388,11 @@ jobs:
           mkdir -p "$INPUT" "$OUT"
           cp "target/XmlEditor-${VERSION}.jar" "$INPUT/"
 
+          # Il classifier "mac" porta sia i jar neutri sia quelli aarch64 dello
+          # stesso modulo: jlink li rifiuta come duplicati, teniamo solo aarch64.
+          find target/javafx-libs -name '*-mac.jar' -delete
+          ls target/javafx-libs
+
           jpackage \
             --type         dmg \
             --name         "XML Editor" \
