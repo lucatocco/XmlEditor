@@ -241,6 +241,14 @@ matching, create `~/.xmleditor/catalog.xml` in Java properties XML format:
 
 The optional key suffix after `|` matches the root's `versione` attribute.
 
+**Italian electronic invoices** — Ctrl+E recognises FPR12 and FPA12 (1.2.4)
+and FSM10 (1.0.3) by root, namespace and `versione`. After local matches and
+custom catalog entries, the official FatturaPA URL takes priority over document
+hints. Only schemas are downloaded. XML → Extract invoice attachment… saves a
+selected Base64 attachment to a new file. Open a binary or Base64 CMS `.p7m`
+to edit its embedded XML (50 MiB envelope limit); Save prompts for a separate XML.
+Extraction does not verify signatures. XSD validation does not perform SdI checks.
+
 **Other grammars** — a manually loaded `.dtd` validates with a validating
 parser restricted to that local file (plus its local includes), and
 `.rng`/`.rnc` validate via Jing (RELAX NG). Errors land in the same
@@ -289,6 +297,7 @@ draft under `~/.xmleditor/drafts` that can be restored after a crash.
 ```bash
 xmleditor --help
 xmleditor validate --schema invoice.xsd invoice.xml
+xmleditor validate --schema fatturapa invoice.xml invoice.xml.p7m
 xmleditor validate --schema https://example.org/schemas/invoice.xsd invoice.xml
 xmleditor validate --xsd-folder schemas batch.xml
 xmleditor batch-validate --xsd-folder schemas ./documents

@@ -5,6 +5,7 @@ module it.touchinformatica.xmleditor {
     requires org.fxmisc.undo;
     requires java.net.http;
     requires okhttp3;
+    requires org.bouncycastle.pkix;
     requires java.xml;
     requires java.prefs;
 

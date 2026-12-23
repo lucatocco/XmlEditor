@@ -1079,7 +1079,7 @@ public class XmlService {
         if (compiled.schema() == null) {
             return new ValidationResult(false, compiled.problems());
         }
-        try (InputStream in = Files.newInputStream(xmlPath)) {
+        try (InputStream in = InvoiceService.openXml(xmlPath)) {
             StreamSource source = new StreamSource(in);
             source.setSystemId(xmlPath.toUri().toString());
             return validateDocument(compiled, source);

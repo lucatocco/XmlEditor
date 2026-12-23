@@ -69,7 +69,7 @@ if [ "$SOURCE" = "--build" ]; then
         --input "$TMP/input" --main-jar "XmlEditor-${VERSION}.jar" \
         --main-class it.touchinformatica.xmleditor.LauncherMain \
         --module-path "$PROJECT_DIR/target/javafx-libs" \
-        --add-modules javafx.controls,java.net.http,jdk.crypto.ec \
+        --add-modules javafx.controls,java.net.http,jdk.crypto.ec,java.logging \
         --java-options "-Dfile.encoding=UTF-8" \
         --icon "$PROJECT_DIR/install/xmleditor.png" \
         --dest "$TMP/image"

@@ -67,7 +67,7 @@ jpackage \
     --main-jar     "XmlEditor-${VERSION}.jar" \
     --main-class   it.touchinformatica.xmleditor.LauncherMain \
     --module-path  target/javafx-libs \
-    --add-modules  javafx.controls,java.net.http,jdk.crypto.ec \
+    --add-modules  javafx.controls,java.net.http,jdk.crypto.ec,java.logging \
     --java-options "-Dfile.encoding=UTF-8" \
     --icon         install/xmleditor.png \
     --linux-shortcut \

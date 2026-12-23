@@ -4,7 +4,7 @@ name: Build packages
 # pacchetto e la verifica li usa per provare la connessione. Se divergessero, il
 # controllo passerebbe su un runtime diverso da quello distribuito.
 env:
-  JAVA_MODULES: "javafx.controls,java.net.http,jdk.crypto.ec"
+  JAVA_MODULES: "javafx.controls,java.net.http,jdk.crypto.ec,java.logging"
 
 on:
   # Avvio manuale dalla pagina Actions di GitHub
@@ -244,7 +244,7 @@ jobs:
           RELEASE=target/deb-check/opt/xmleditor/lib/runtime/release
           [ -f "$RELEASE" ] || { echo "::error::Runtime non trovato nel pacchetto"; exit 1; }
           echo "--- moduli inclusi ---"; grep -o 'MODULES="[^"]*"' "$RELEASE" | tr ' ' '\n'
-          for MODULE in java.net.http jdk.crypto.ec javafx.controls java.xml java.prefs; do
+          for MODULE in java.net.http jdk.crypto.ec javafx.controls java.xml java.prefs java.logging; do
             grep -q "$MODULE" "$RELEASE" \
               || { echo "::error::Il runtime non include $MODULE"; exit 1; }
           done
@@ -341,6 +341,13 @@ jobs:
             *) echo "::error::Smoke test fallito: output inatteso '$OUT'"; exit 1 ;;
           esac
           target/app-image/XmlEditor/bin/XmlEditor --help >/dev/null
+          # Inizializza il client HTTP anche nel runtime ridotto, senza rete.
+          echo '<root/>' > target/smoke.xml
+          CODE=0
+          JAVA_TOOL_OPTIONS="-Dxmleditor.offline=true" target/app-image/XmlEditor/bin/XmlEditor \
+            validate --schema https://example.invalid/smoke.xsd target/smoke.xml > target/smoke.log || CODE=$?
+          test "$CODE" = 1
+          grep -q '^SCHEMA_INVALID.*Offline:' target/smoke.log
           echo "✔ binario pacchettizzato: --version e --help funzionano senza display"
 
       - name: Upload DEB e archivio

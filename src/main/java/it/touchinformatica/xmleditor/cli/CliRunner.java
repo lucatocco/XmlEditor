@@ -3,6 +3,7 @@ package it.touchinformatica.xmleditor.cli;
 import it.touchinformatica.xmleditor.service.BatchValidationService;
 import it.touchinformatica.xmleditor.service.OperationCancelledException;
 import it.touchinformatica.xmleditor.service.RemoteSchemaService;
+import it.touchinformatica.xmleditor.service.InvoiceService;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
 import it.touchinformatica.xmleditor.service.XsltService;
@@ -40,7 +41,7 @@ public final class CliRunner {
 
         Usage:
           xmleditor --help | --version
-          xmleditor validate (--schema <xsd-or-url> | --xsd-folder <dir>) <file.xml>...
+          xmleditor validate (--schema <xsd-or-url|fatturapa> | --xsd-folder <dir>) <file.xml>...
           xmleditor batch-validate --xsd-folder <dir> <folder>
           xmleditor format [--in-place] <file.xml>...
           xmleditor minify [--in-place] <file.xml>...
@@ -143,10 +144,30 @@ public final class CliRunner {
             }
         }
 
-        BatchValidationService service = new BatchValidationService(new XmlService());
+        XmlService validator = new XmlService();
+        BatchValidationService service = new BatchValidationService(validator);
         boolean allOk = true;
         for (String name : parsed.files()) {
             Path file = Path.of(name);
+            if ("fatturapa".equalsIgnoreCase(schemaOption)) {
+                try {
+                    String url = InvoiceService.officialSchema(file);
+                    if (url == null) {
+                        out.println("NO_SCHEMA\t" + file + "\tUnknown FatturaPA format");
+                        allOk = false;
+                        continue;
+                    }
+                    var result = validator.validate(file, java.net.URI.create(url));
+                    out.println((result.valid() ? "VALID" : result.schemaBroken() ? "SCHEMA_INVALID" : "INVALID")
+                        + "\t" + file + "\t" + url
+                        + result.errors().stream().findFirst().map(e -> "\t" + e.message()).orElse(""));
+                    if (!result.valid()) allOk = false;
+                } catch (IOException e) {
+                    out.println("ERROR\t" + file + "\t" + e.getMessage());
+                    allOk = false;
+                }
+                continue;
+            }
             if (remoteSchema != null) {
                 if (remoteFailure != null) {
                     out.println("SCHEMA_INVALID\t" + file + "\t" + remoteSchema
@@ -154,7 +175,7 @@ public final class CliRunner {
                     allOk = false;
                     continue;
                 }
-                var result = new XmlService().validate(file, localRemoteSchema);
+                var result = validator.validate(file, localRemoteSchema);
                 String status = result.valid() ? "VALID"
                     : result.schemaBroken() ? "SCHEMA_INVALID" : "INVALID";
                 var first = result.errors().stream().findFirst();

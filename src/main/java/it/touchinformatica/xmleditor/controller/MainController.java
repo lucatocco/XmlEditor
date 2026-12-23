@@ -6,6 +6,7 @@ import it.touchinformatica.xmleditor.service.FileSearchService;
 import it.touchinformatica.xmleditor.service.OperationCancelledException;
 import it.touchinformatica.xmleditor.service.RemoteSchemaService;
 import it.touchinformatica.xmleditor.service.SchemaCatalog;
+import it.touchinformatica.xmleditor.service.InvoiceService;
 import it.touchinformatica.xmleditor.service.XmlConversionService;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
@@ -477,16 +478,19 @@ public class MainController {
         Thread.ofVirtual().start(() -> {
             try {
                 String size = humanSize(Files.size(path));
-                Charset requested = charset != null ? charset : detectCharset(path);
+                byte[] embedded = InvoiceService.isEnvelope(path) ? InvoiceService.extractXml(path) : null;
+                Charset requested = charset != null ? charset : embedded == null ? detectCharset(path)
+                    : detectCharset(embedded, Math.min(1024, embedded.length));
 
                 String raw;
                 String warning = null;
                 try {
-                    raw = Files.readString(path, requested);
+                    raw = embedded == null ? Files.readString(path, requested)
+                        : requested.newDecoder().decode(java.nio.ByteBuffer.wrap(embedded)).toString();
                 } catch (CharacterCodingException e) {
                     warning = I18n.t("log.encodingFallback", requested.name());
                     requested = StandardCharsets.ISO_8859_1;
-                    raw = Files.readString(path, requested);
+                    raw = embedded == null ? Files.readString(path, requested) : new String(embedded, requested);
                 }
 
                 final Charset used = requested;
@@ -521,6 +525,7 @@ public class MainController {
                     updateTabTitle.accept(path.getFileName().toString());
                     statusBar.setStatus(I18n.t("log.opened", path.getFileName(), size, used.name(), le));
                     logPane.log(I18n.t("log.loaded", path, size, used.name(), le), "ok");
+                    if (embedded != null) logPane.log(I18n.t("invoice.unsigned"), "warn");
                     if (note != null) logPane.log(note, "warn");
                     if (longLinesSplit) logPane.log(I18n.t("log.longLinesSplit"), "warn");
                     if (hugeLine) {
@@ -732,7 +737,8 @@ public class MainController {
     public boolean saveFileBlocking() { return saveFile(true); }
 
     private boolean saveFile(boolean blocking) {
-        if (currentDoc == null || currentDoc.getFilePath() == null) return saveFileAs(blocking);
+        if (currentDoc == null || currentDoc.getFilePath() == null
+                || InvoiceService.isEnvelope(currentDoc.getFilePath())) return saveFileAs(blocking);
         return writeToDisk(currentDoc.getFilePath(), blocking);
     }
 
@@ -750,6 +756,10 @@ public class MainController {
      *                 se false scrive in background e riporta solo che è partita
      */
     private boolean writeToDisk(Path path, boolean blocking) {
+        if (InvoiceService.isEnvelope(path)) {
+            logPane.log(I18n.t("invoice.unsigned"), "warn");
+            return false;
+        }
         String content  = withBomForSave(
             restoreLineEndings(editorPane.getText(), editorPane.getLineEnding()), editorPane.hasBom());
         Charset charset = editorPane.getCharset();
@@ -2184,6 +2194,50 @@ public class MainController {
         });
     }
 
+    public void saveAttachment() {
+        String text = editorPane.getText();
+        long token = openGeneration.get();
+        Thread.ofVirtual().start(() -> {
+            try {
+                var attachments = InvoiceService.attachments(text);
+                Platform.runLater(() -> {
+                    if (disposed || token != openGeneration.get() || !text.equals(editorPane.getText())) return;
+                    if (attachments.isEmpty()) {
+                        logPane.log(I18n.t("invoice.empty"), "info");
+                        return;
+                    }
+                    var dialog = new ChoiceDialog<>(attachments.getFirst(), attachments);
+                    dialog.initOwner(owner());
+                    dialog.setTitle("FatturaPA");
+                    dialog.setHeaderText(I18n.t("invoice.attachments"));
+                    dialog.showAndWait().ifPresent(attachment -> {
+                        FileChooser chooser = new FileChooser();
+                        chooser.setTitle(I18n.t("filechooser.save"));
+                        chooser.setInitialFileName(attachment.name());
+                        File file = chooser.showSaveDialog(owner());
+                        if (file == null) return;
+                        Thread.ofVirtual().start(() -> {
+                            try {
+                                Files.write(file.toPath(), attachment.bytes(), StandardOpenOption.CREATE_NEW);
+                                Platform.runLater(() -> {
+                                    if (!disposed) logPane.log(file.toString(), "ok");
+                                });
+                            } catch (IOException e) {
+                                Platform.runLater(() -> {
+                                    if (!disposed) logPane.log(I18n.t("log.saveError", e.toString()), "error");
+                                });
+                            }
+                        });
+                    });
+                });
+            } catch (IOException e) {
+                Platform.runLater(() -> {
+                    if (!disposed) logPane.log(I18n.t("log.openError", e.getMessage()), "error");
+                });
+            }
+        });
+    }
+
     public void validate() {
         // 1. Priorità allo schema scelto in questa sessione; se la sua copia
         // nella cartella è ancora in corso si usa l'originale scelto.
@@ -2740,6 +2794,10 @@ public class MainController {
         try (InputStream in = Files.newInputStream(path)) {
             read = in.readNBytes(head, 0, head.length);
         }
+        return detectCharset(head, read);
+    }
+
+    private static Charset detectCharset(byte[] head, int read) {
         if (read <= 0) return StandardCharsets.UTF_8;
 
         // 1. BOM: ha la precedenza sulla dichiarazione

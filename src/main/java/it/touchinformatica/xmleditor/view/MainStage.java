@@ -219,7 +219,7 @@ public class MainStage {
         FileChooser fc = new FileChooser();
         fc.setTitle(I18n.t("filechooser.open"));
         fc.getExtensionFilters().addAll(
-            new FileChooser.ExtensionFilter(I18n.t("filter.xmlXsdTxt"), "*.xml", "*.xsd", "*.txt"),
+            new FileChooser.ExtensionFilter(I18n.t("filter.xmlXsdTxt") + " / P7M", "*.xml", "*.xsd", "*.txt", "*.p7m", "*.P7M"),
             new FileChooser.ExtensionFilter(I18n.t("filter.allFiles"), "*.*")
         );
         List<File> files = fc.showOpenMultipleDialog(stage);
@@ -472,6 +472,7 @@ public class MainStage {
         MenuItem miXsdFolder  = menuItem(I18n.t("menu.xml.setXsdFolder"), null, () -> withActive(s -> s.getController().setXsdFolder()));
         MenuItem miXsd        = menuItem(I18n.t("menu.xml.loadXsd"), null, () -> withActive(s -> s.getController().loadXsd()));
         MenuItem miLoadUrl    = menuItem(I18n.t("menu.xml.loadFromUrl"), null, () -> withActive(s -> s.getController().loadSchemaFromUrl()));
+        MenuItem miAttachments = menuItem(I18n.t("invoice.attachments"), null, () -> withActive(s -> s.getController().saveAttachment()));
         MenuItem miValida     = menuItem(I18n.t("menu.xml.validate"), "Ctrl+E",  () -> withActive(s -> s.getController().validate()));
         MenuItem miXsdInfo    = menuItem(I18n.t("menu.xml.xsdFolderInfo"), null, this::showXsdFolderInfo);
         MenuItem miXPath      = menuItem(I18n.t("menu.xml.xPath"), null, () -> withActive(s -> s.getController().showXPathDialog()));
@@ -498,7 +499,7 @@ public class MainStage {
             new SeparatorMenuItem(),
             miXsdFolder, miXsdInfo,
             new SeparatorMenuItem(),
-            miXsd, miLoadUrl, miValida, miBatch,
+            miXsd, miLoadUrl, miValida, miBatch, miAttachments,
             new SeparatorMenuItem(),
             miXPath, miXslt, miDiff, miDiffFolder, miSearchFiles, miSample, miInfer,
             new SeparatorMenuItem(),

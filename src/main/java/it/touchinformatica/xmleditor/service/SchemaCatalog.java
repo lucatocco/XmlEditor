@@ -10,6 +10,18 @@ import java.util.Properties;
 public final class SchemaCatalog {
     private SchemaCatalog() {}
     private static final String XSI = XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
+    private static final String INVOICE_NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/";
+    private static final String OFFICIAL = "https://www.fatturapa.gov.it/export/documenti/fatturapa/v1.5/";
+
+    static String invoiceSchema(String ns, String root, String version) {
+        if ((INVOICE_NS + "v1.2").equals(ns) && "FatturaElettronica".equals(root)
+                && ("FPA12".equals(version) || "FPR12".equals(version)))
+            return OFFICIAL + "Schema_V" + version + "_v1.2.4.xsd";
+        if ((INVOICE_NS + "v1.0").equals(ns) && "FatturaElettronicaSemplificata".equals(root)
+                && "FSM10".equals(version))
+            return OFFICIAL + "Schema_VFSM10_v1.0.3.xsd";
+        return null;
+    }
 
     public static String lookup(String xml) {
         if (xml == null || xml.isBlank()) return null;
@@ -30,6 +42,8 @@ public final class SchemaCatalog {
                     String custom = entries.getProperty(ns + "|" + version, entries.getProperty(ns));
                     if (custom != null) return custom;
                 }
+                String official = invoiceSchema(ns, reader.getLocalName(), version);
+                if (official != null) return official;
                 String pairs = reader.getAttributeValue(XSI, "schemaLocation");
                 if (pairs != null) {
                     String[] tokens = pairs.trim().split("\\s+");
