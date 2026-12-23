@@ -472,6 +472,7 @@ public class MainStage {
         MenuItem miXsdFolder  = menuItem(I18n.t("menu.xml.setXsdFolder"), null, () -> withActive(s -> s.getController().setXsdFolder()));
         MenuItem miXsd        = menuItem(I18n.t("menu.xml.loadXsd"), null, () -> withActive(s -> s.getController().loadXsd()));
         MenuItem miLoadUrl    = menuItem(I18n.t("menu.xml.loadFromUrl"), null, () -> withActive(s -> s.getController().loadSchemaFromUrl()));
+        MenuItem miPreview = menuItem(I18n.t("invoice.preview"), null, () -> withActive(s -> s.getController().previewInvoice()));
         MenuItem miAttachments = menuItem(I18n.t("invoice.attachments"), null, () -> withActive(s -> s.getController().saveAttachment()));
         MenuItem miValida     = menuItem(I18n.t("menu.xml.validate"), "Ctrl+E",  () -> withActive(s -> s.getController().validate()));
         MenuItem miXsdInfo    = menuItem(I18n.t("menu.xml.xsdFolderInfo"), null, this::showXsdFolderInfo);
@@ -499,7 +500,7 @@ public class MainStage {
             new SeparatorMenuItem(),
             miXsdFolder, miXsdInfo,
             new SeparatorMenuItem(),
-            miXsd, miLoadUrl, miValida, miBatch, miAttachments,
+            miXsd, miLoadUrl, miValida, miBatch, new SeparatorMenuItem(), miPreview, miAttachments,
             new SeparatorMenuItem(),
             miXPath, miXslt, miDiff, miDiffFolder, miSearchFiles, miSample, miInfer,
             new SeparatorMenuItem(),

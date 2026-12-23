@@ -7,6 +7,7 @@ import it.touchinformatica.xmleditor.service.OperationCancelledException;
 import it.touchinformatica.xmleditor.service.RemoteSchemaService;
 import it.touchinformatica.xmleditor.service.SchemaCatalog;
 import it.touchinformatica.xmleditor.service.InvoiceService;
+import it.touchinformatica.xmleditor.service.InvoicePdf;
 import it.touchinformatica.xmleditor.service.XmlConversionService;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
@@ -2189,6 +2190,30 @@ public class MainController {
                     logPane.log(I18n.t("log.xsdCopyFailed", e.getMessage()), "warn");
                     currentXsdPath = path;
                     statusBar.setStatus("XSD: " + path.getFileName());
+                });
+            }
+        });
+    }
+
+    public void previewInvoice() {
+        String text = editorPane.getText();
+        long token = openGeneration.get();
+        Path source = getCurrentPath();
+        statusBar.setStatus(I18n.t("invoice.preview"));
+        Thread.ofVirtual().start(() -> {
+            try {
+                byte[] pdf = InvoicePdf.render(text);
+                Platform.runLater(() -> {
+                    if (disposed || token != openGeneration.get()) return;
+                    statusBar.setStatus(I18n.t("status.ready"));
+                    if (text.equals(editorPane.getText())) new InvoicePreview(owner(), pdf, source);
+                    else logPane.log(I18n.t("log.validationStale"), "warn");
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (disposed || token != openGeneration.get()) return;
+                    statusBar.setStatus(I18n.t("status.ready"));
+                    logPane.log(I18n.t("log.openError", e.getMessage()), "error");
                 });
             }
         });

@@ -7,6 +7,8 @@ module it.touchinformatica.xmleditor {
     requires okhttp3;
     requires org.bouncycastle.pkix;
     requires java.xml;
+    requires java.desktop;
+    requires org.apache.pdfbox;
     requires java.prefs;
 
     exports it.touchinformatica.xmleditor;

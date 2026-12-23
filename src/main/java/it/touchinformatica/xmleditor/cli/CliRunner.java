@@ -4,6 +4,7 @@ import it.touchinformatica.xmleditor.service.BatchValidationService;
 import it.touchinformatica.xmleditor.service.OperationCancelledException;
 import it.touchinformatica.xmleditor.service.RemoteSchemaService;
 import it.touchinformatica.xmleditor.service.InvoiceService;
+import it.touchinformatica.xmleditor.service.InvoicePdf;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
 import it.touchinformatica.xmleditor.service.XsltService;
@@ -34,7 +35,7 @@ import java.util.regex.Pattern;
 public final class CliRunner {
 
     private static final Set<String> COMMANDS = Set.of(
-        "validate", "batch-validate", "format", "minify", "diff", "xslt", "help", "version");
+        "validate", "batch-validate", "invoice-pdf", "format", "minify", "diff", "xslt", "help", "version");
 
     private static final String HELP = """
         XML Editor command line
@@ -43,6 +44,7 @@ public final class CliRunner {
           xmleditor --help | --version
           xmleditor validate (--schema <xsd-or-url|fatturapa> | --xsd-folder <dir>) <file.xml>...
           xmleditor batch-validate --xsd-folder <dir> <folder>
+          xmleditor invoice-pdf <invoice.xml|invoice.xml.p7m> <output.pdf>
           xmleditor format [--in-place] <file.xml>...
           xmleditor minify [--in-place] <file.xml>...
           xmleditor diff <left.xml> <right.xml>
@@ -92,6 +94,16 @@ public final class CliRunner {
                 yield 0;
             }
             case "validate" -> validate(rest, out, err);
+            case "invoice-pdf" -> {
+                if (rest.length != 2 || !rest[1].toLowerCase(Locale.ROOT).endsWith(".pdf"))
+                    throw new UsageException("invoice-pdf requires an invoice and a .pdf output path");
+                Path input = Path.of(rest[0]), output = Path.of(rest[1]);
+                if (Files.exists(output) && Files.isSameFile(input, output))
+                    throw new UsageException("Input and output must be different");
+                InvoicePdf.save(InvoicePdf.render(input), output);
+                out.println(output);
+                yield 0;
+            }
             case "batch-validate" -> batchValidate(rest, out, err);
             case "format" -> format(rest, out, err, false);
             case "minify" -> format(rest, out, err, true);

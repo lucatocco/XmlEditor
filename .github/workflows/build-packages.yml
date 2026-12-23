@@ -348,6 +348,16 @@ jobs:
             validate --schema https://example.invalid/smoke.xsd target/smoke.xml > target/smoke.log || CODE=$?
           test "$CODE" = 1
           grep -q '^SCHEMA_INVALID.*Offline:' target/smoke.log
+          cat > target/invoice.xml <<'XML'
+          <p:FatturaElettronica versione="FPR12" xmlns:p="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2">
+            <FatturaElettronicaHeader/>
+            <FatturaElettronicaBody>
+              <DatiGenerali><DatiGeneraliDocumento><Numero>1</Numero></DatiGeneraliDocumento></DatiGenerali>
+            </FatturaElettronicaBody>
+          </p:FatturaElettronica>
+          XML
+          target/app-image/XmlEditor/bin/XmlEditor invoice-pdf target/invoice.xml target/invoice.pdf
+          grep -aq '^%PDF-' target/invoice.pdf
           echo "✔ binario pacchettizzato: --version e --help funzionano senza display"
 
       - name: Upload DEB e archivio

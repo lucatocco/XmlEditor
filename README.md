@@ -249,6 +249,13 @@ selected Base64 attachment to a new file. Open a binary or Base64 CMS `.p7m`
 to edit its embedded XML (50 MiB envelope limit); Save prompts for a separate XML.
 Extraction does not verify signatures. XSD validation does not perform SdI checks.
 
+**XML → Invoice preview** opens an A4 courtesy copy of the current editor text,
+including unsaved edits. Zoom, navigate pages, print or export the same PDF.
+Reopen the preview after edits. The Italian summary shows the parties, lines,
+VAT, declared total (if present) and payment schedule. Each invoice body starts
+on a new page. This is a summary, not a replacement for the source invoice.
+Preview limits: 5 million XML characters (5 MB of XML for the CLI), 500 pages.
+
 **Other grammars** — a manually loaded `.dtd` validates with a validating
 parser restricted to that local file (plus its local includes), and
 `.rng`/`.rnc` validate via Jing (RELAX NG). Errors land in the same
@@ -298,6 +305,7 @@ draft under `~/.xmleditor/drafts` that can be restored after a crash.
 xmleditor --help
 xmleditor validate --schema invoice.xsd invoice.xml
 xmleditor validate --schema fatturapa invoice.xml invoice.xml.p7m
+xmleditor invoice-pdf invoice.xml.p7m invoice.pdf
 xmleditor validate --schema https://example.org/schemas/invoice.xsd invoice.xml
 xmleditor validate --xsd-folder schemas batch.xml
 xmleditor batch-validate --xsd-folder schemas ./documents
