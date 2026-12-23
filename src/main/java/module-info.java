@@ -9,6 +9,7 @@ module it.touchinformatica.xmleditor {
     requires java.xml;
     requires java.desktop;
     requires org.apache.pdfbox;
+    requires org.dhatim.fastexcel;
     requires java.prefs;
 
     exports it.touchinformatica.xmleditor;

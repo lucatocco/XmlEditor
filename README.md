@@ -135,6 +135,7 @@ Each tab is an independent session with its own editor, tree, log and document s
 | Schema completion (elements/attributes/values) | Ctrl+Space |
 | Go to line | Ctrl+G |
 | Find a menu command | Ctrl+Shift+K |
+| XML table view | Ctrl+Shift+T |
 | Duplicate current line or selected lines | Ctrl+D |
 | Move lines up / down | Alt+↑ / Alt+↓ |
 | Comment / uncomment selection or line | Ctrl+/ |
@@ -277,6 +278,19 @@ Problems panel; a broken grammar is reported as a schema problem. The CLI
 local imports/includes and showing `xs:documentation` where present.
 
 **XML tools** (XML menu, all results open in a new tab or a dedicated dialog):
+- **XML table view** — select the path to use as rows. Attributes appear as
+  `@id`, nested fields as `info/title` and repeated fields as `price[2]`.
+  Double-click an existing cell to edit it; Enter commits, Esc cancels.
+  Missing values (—), namespace declarations, embedded markup and values
+  over 32,767 characters cannot be edited. Changes follow their XML nodes
+  across views. **Apply to XML** transfers all changes to the editor as one
+  undoable edit, preserving untouched source text and document order.
+  Filter all columns or a single field and click column headers to sort.
+  Export the visible rows in their current order to Excel `.xlsx` (text
+  cells preserve leading zeros) or semicolon-separated UTF-8 CSV. The
+  original XML is not saved by exporting. Limits: 5 million characters,
+  150,000 elements and attributes, depth 128, 256 columns per view; documents
+  with a DOCTYPE are not supported in this view.
 - **XPath…** — evaluate an XPath expression against the current document
   (prefixes declared in the document are recognised automatically).
 - **XSLT Transform…** — run an `.xsl`/`.xslt` stylesheet (with optional

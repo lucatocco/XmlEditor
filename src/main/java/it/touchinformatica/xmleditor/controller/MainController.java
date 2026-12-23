@@ -8,6 +8,7 @@ import it.touchinformatica.xmleditor.service.RemoteSchemaService;
 import it.touchinformatica.xmleditor.service.SchemaCatalog;
 import it.touchinformatica.xmleditor.service.InvoiceService;
 import it.touchinformatica.xmleditor.service.InvoicePdf;
+import it.touchinformatica.xmleditor.service.XmlTable;
 import it.touchinformatica.xmleditor.service.XmlConversionService;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
@@ -2190,6 +2191,37 @@ public class MainController {
                     logPane.log(I18n.t("log.xsdCopyFailed", e.getMessage()), "warn");
                     currentXsdPath = path;
                     statusBar.setStatus("XSD: " + path.getFileName());
+                });
+            }
+        });
+    }
+
+    public void showTable() {
+        String text = editorPane.getText();
+        long token = openGeneration.get();
+        statusBar.setStatus(I18n.t("grid.title"));
+        Thread.ofVirtual().start(() -> {
+            try {
+                var model = new XmlTable(text);
+                Platform.runLater(() -> {
+                    if (disposed || token != openGeneration.get()) return;
+                    statusBar.setStatus(I18n.t("status.ready"));
+                    if (!text.equals(editorPane.getText())) {
+                        logPane.log(I18n.t("grid.stale"), "warn");
+                        return;
+                    }
+                    new XmlTableWindow(owner(), model, updated -> {
+                        if (disposed || token != openGeneration.get() || !text.equals(editorPane.getText()))
+                            return false;
+                        editorPane.replaceText(updated);
+                        return true;
+                    });
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (disposed || token != openGeneration.get()) return;
+                    statusBar.setStatus(I18n.t("status.ready"));
+                    logPane.log(I18n.t("log.openError", e.getMessage()), "error");
                 });
             }
         });

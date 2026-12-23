@@ -513,6 +513,7 @@ public class MainStage {
             new SeparatorMenuItem(),
             miXPath, miXslt, miDiff, miDiffFolder, miSearchFiles, miSample, miInfer,
             new SeparatorMenuItem(),
+            menuItem(I18n.t("grid.title"), "Ctrl+Shift+T", () -> withActive(s -> s.getController().showTable())),
             menuConvert,
             miCancelOp
         );
