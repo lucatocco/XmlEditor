@@ -40,6 +40,17 @@
 
     <dependencies>
         <dependency>
+            <groupId>net.sf.saxon</groupId>
+            <artifactId>Saxon-HE</artifactId>
+            <version>12.10</version>
+        </dependency>
+        <dependency>
+            <groupId>name.dmaus.schxslt</groupId>
+            <artifactId>schxslt2</artifactId>
+            <version>1.11.4</version>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
             <groupId>org.dhatim</groupId>
             <artifactId>fastexcel</artifactId>
             <version>0.19.0</version>
@@ -227,6 +238,7 @@
                                         <exclude>META-INF/*.SF</exclude>
                                         <exclude>META-INF/*.DSA</exclude>
                                         <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/services/javax.xml.transform.TransformerFactory</exclude>
                                         <exclude>module-info.class</exclude>
                                     </excludes>
                                 </filter>

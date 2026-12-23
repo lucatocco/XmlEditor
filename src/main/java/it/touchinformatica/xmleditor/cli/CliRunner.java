@@ -42,8 +42,9 @@ public final class CliRunner {
 
         Usage:
           xmleditor --help | --version
-          xmleditor validate (--schema <xsd-or-url|fatturapa> | --xsd-folder <dir>) <file.xml>...
-          xmleditor batch-validate --xsd-folder <dir> <folder>
+          xmleditor validate (--schema <file|xsd-url|fatturapa> | --xsd-folder <dir>) <file.xml>...
+          xmleditor batch-validate (--schema <file> | --xsd-folder <dir>) <folder>
+          Local schemas: .xsd, .dtd, .rng, .rnc, .sch (ISO Schematron)
           xmleditor invoice-pdf <invoice.xml|invoice.xml.p7m> <output.pdf>
           xmleditor format [--in-place] <file.xml>...
           xmleditor minify [--in-place] <file.xml>...
@@ -209,7 +210,9 @@ public final class CliRunner {
     private static int batchValidate(String[] args, PrintStream out, PrintStream err) throws Exception {
         ParsedArgs parsed = parse(args);
         Path xsdFolder = optionPath(parsed, "xsd-folder");
-        if (xsdFolder == null) throw new UsageException("batch-validate requires --xsd-folder <dir>");
+        Path schema = optionPath(parsed, "schema");
+        if ((xsdFolder == null) == (schema == null))
+            throw new UsageException("batch-validate requires either --schema <file> or --xsd-folder <dir>");
         if (parsed.files().size() != 1) {
             throw new UsageException("batch-validate requires exactly one folder");
         }
@@ -218,11 +221,15 @@ public final class CliRunner {
             err.println("Error: not a directory: " + folder);
             return 2;
         }
-        XsdFolderManager folderManager = folderManager(xsdFolder, err);
-        if (folderManager == null) return 2;
+        XsdFolderManager folderManager = xsdFolder == null ? null : folderManager(xsdFolder, err);
+        if (xsdFolder != null && folderManager == null) return 2;
+        if (schema != null && !Files.isRegularFile(schema)) {
+            err.println("Error: not a schema file: " + schema);
+            return 2;
+        }
 
         var results = new BatchValidationService(new XmlService())
-            .validateFolder(folder, folderManager, () -> false, null);
+            .validateFolder(folder, folderManager, schema, () -> false, null);
         long valid = 0;
         long invalid = 0;
         long noSchema = 0;

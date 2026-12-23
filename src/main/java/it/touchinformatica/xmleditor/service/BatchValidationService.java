@@ -45,13 +45,20 @@ public final class BatchValidationService {
                                        BooleanSupplier cancelled,
                                        BiConsumer<Integer, Integer> progress)
             throws IOException, OperationCancelledException {
+        return validateFolder(folder, xsdFolderMgr, null, cancelled, progress);
+    }
+
+    public List<Result> validateFolder(Path folder, XsdFolderManager xsdFolderMgr, Path fixedSchema,
+                                       BooleanSupplier cancelled, BiConsumer<Integer, Integer> progress)
+            throws IOException, OperationCancelledException {
         BooleanSupplier isCancelled = cancelled != null ? cancelled : () -> false;
         List<Path> files = collectXmlFiles(folder);
         List<Result> results = new ArrayList<>(files.size());
         for (int i = 0; i < files.size(); i++) {
             if (isCancelled.getAsBoolean()) throw new OperationCancelledException();
             if (progress != null) progress.accept(i + 1, files.size());
-            results.add(validateOne(files.get(i), xsdFolderMgr));
+            results.add(fixedSchema == null ? validateOne(files.get(i), xsdFolderMgr)
+                : validateOne(files.get(i), fixedSchema));
         }
         return List.copyOf(results);
     }

@@ -20,6 +20,19 @@ class CliRunnerTest {
 
     private record Run(int code, String out, String err) {}
 
+    @Test void batchSchematronWithExplicitSchema(@TempDir Path dir) throws Exception {
+        var schema = Files.writeString(dir.resolve("rules.sch"), """
+            <schema xmlns="http://purl.oclc.org/dsdl/schematron">
+              <pattern><rule context="item"><assert test="@id">Missing ID</assert></rule></pattern>
+            </schema>""");
+        Files.writeString(dir.resolve("ok.xml"), "<item id='1'/>");
+        Files.writeString(dir.resolve("bad.xml"), "<item/>");
+        Run run = run("batch-validate", "--schema", schema.toString(), dir.toString());
+        assertEquals(1, run.code(), run.err());
+        assertTrue(run.out().contains("Missing ID"), run.out());
+        assertTrue(run.out().lines().anyMatch(s -> s.startsWith("VALID") && s.contains("ok.xml")), run.out());
+    }
+
     private Run run(String... args) {
         ByteArrayOutputStream outBytes = new ByteArrayOutputStream();
         ByteArrayOutputStream errBytes = new ByteArrayOutputStream();

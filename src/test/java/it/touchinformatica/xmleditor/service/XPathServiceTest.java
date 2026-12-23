@@ -10,6 +10,22 @@ class XPathServiceTest {
 
     private final XPathService xpath = new XPathService();
 
+    @Test void xpath31MixedSequencesMapsArraysAndDefaultNamespace() throws Exception {
+        var result = xpath.evaluate("<r xmlns='urn:test'><v>2</v></r>",
+            "(r/v, map{'key':[11,22]}?key?2, (1 to 3) ! (. * 2), upper-case('abc'))");
+        assertEquals("/r/v", result.getFirst().path());
+        assertEquals(java.util.List.of("2", "22", "2", "4", "6", "ABC"),
+            result.stream().map(XPathService.Result::value).toList());
+        assertTrue(xpath.evaluate("<r/>", "()").isEmpty());
+    }
+
+    @Test void xpathDoesNotReadFilesOrEnvironment(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        var uri = java.nio.file.Files.writeString(dir.resolve("other.xml"), "<other/>").toUri();
+        assertThrows(Exception.class, () -> xpath.evaluate("<r/>", "doc('" + uri + "')"));
+        assertThrows(Exception.class, () -> xpath.evaluate("<r/>", "unparsed-text('" + uri + "')"));
+        assertTrue(xpath.evaluate("<r/>", "available-environment-variables()").isEmpty());
+    }
+
     @Test
     @DisplayName("trova nodi in un namespace usando il prefisso del documento")
     void findsNamespacedNodes() throws Exception {

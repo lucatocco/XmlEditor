@@ -1479,7 +1479,9 @@ public class MainController {
         dialog.getDialogPane().setPrefHeight(420);
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
 
+        AtomicLong queryGeneration = new AtomicLong();
         Runnable runQuery = () -> {
+            long generation = queryGeneration.incrementAndGet();
             String query = expression.getText() == null ? "" : expression.getText().trim();
             if (query.isBlank()) return;
             String xml = editorPane.getText();
@@ -1490,19 +1492,19 @@ public class MainController {
             }
             Thread.ofVirtual().start(() -> {
                 try {
-                    var found = new XPathService().evaluate(xml, query);
+                    var found = new XPathService().evaluate(xml, query).stream()
+                        .map(r -> r.path() + "  =  " + r.value()).toList();
                     Platform.runLater(() -> {
-                        if (disposed) return;
-                        results.getItems().clear();
+                        if (disposed || generation != queryGeneration.get()) return;
                         if (found.isEmpty()) {
-                            results.getItems().add(I18n.t("search.noResults"));
+                            results.getItems().setAll(I18n.t("search.noResults"));
                         } else {
-                            found.forEach(r -> results.getItems().add(r.path() + "  =  " + r.value()));
+                            results.getItems().setAll(found);
                         }
                     });
                 } catch (Exception e) {
                     Platform.runLater(() -> {
-                        if (disposed) return;
+                        if (disposed || generation != queryGeneration.get()) return;
                         results.getItems().setAll(I18n.t("xpath.invalid", e.getMessage()));
                     });
                 }
@@ -1863,12 +1865,14 @@ public class MainController {
     private record BatchRow(Path file, String status, Path schema, String detail, int line) {}
 
     public void batchValidateFolder() {
-        if (!xsdFolderMgr.isConfigured()) {
+        Path active = pendingXsdPath != null ? pendingXsdPath : currentXsdPath;
+        Path fixed = isSchematron(active) ? active : null;
+        if (fixed == null && !xsdFolderMgr.isConfigured()) {
             logPane.log(I18n.t("log.noSchema"), "warn");
             return;
         }
         DirectoryChooser dc = new DirectoryChooser();
-        dc.setTitle(I18n.t("filechooser.xsdFolder"));
+        dc.setTitle(I18n.t("menu.xml.batchValidate") + (fixed == null ? "" : " — " + fixed.getFileName()));
         java.io.File dir = dc.showDialog(owner());
         if (dir == null) return;
         Path folder = dir.toPath();
@@ -1879,7 +1883,7 @@ public class MainController {
             List<BatchRow> rows = new ArrayList<>();
             try {
                 var results = new BatchValidationService(xmlService).validateFolder(
-                    folder, xsdFolderMgr, cancel::get,
+                    folder, xsdFolderMgr, fixed, cancel::get,
                     (done, total) -> Platform.runLater(() -> {
                         if (!disposed) statusBar.setStatus(
                             I18n.t("log.batchProgress", done, total));
@@ -2170,17 +2174,16 @@ public class MainController {
         statusBar.setStatus(I18n.t("status.xsdFolder", dir.getName(), count));
     }
 
-    /**
-     * Carica un singolo XSD manualmente (override puntuale rispetto alla cartella).
-     * Il file selezionato ha priorità sulla cartella per la sessione corrente.
-     * Se una cartella XSD è configurata, lo schema e i suoi import vengono copiati
-     * nella cartella e la validazione usa la copia.
-     */
+    private static boolean isSchematron(Path path) {
+        return path != null && path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".sch");
+    }
+
+    /** Lo schema selezionato ha priorità sulla cartella per il documento corrente. */
     public void loadXsd() {
         FileChooser fc = new FileChooser();
         fc.setTitle(I18n.t("filechooser.loadXsd"));
         fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(
-            I18n.t("filter.schema"), "*.xsd", "*.dtd", "*.rng", "*.rnc"));
+            I18n.t("filter.schema"), "*.xsd", "*.dtd", "*.rng", "*.rnc", "*.sch", "*.SCH"));
         xsdFolderMgr.getXsdFolder().ifPresent(f -> fc.setInitialDirectory(f.toFile()));
         File file = fc.showOpenDialog(owner());
         if (file == null) return;
@@ -2195,11 +2198,12 @@ public class MainController {
     private void installXsd(Path chosen) {
         Path path = chosen.toAbsolutePath().normalize();
         long gen = xsdInstallGeneration.incrementAndGet();
-        if (!xsdFolderMgr.isConfigured()) {
+        // Gli include Schematron sono relativi al file .sch originale.
+        if (isSchematron(path) || !xsdFolderMgr.isConfigured()) {
             pendingXsdPath = null;
             currentXsdPath = path;
             logPane.log(I18n.t("log.xsdLoaded", path.getFileName()), "ok");
-            statusBar.setStatus("XSD: " + path.getFileName());
+            statusBar.setStatus((isSchematron(path) ? "Schematron: " : "XSD: ") + path.getFileName());
             return;
         }
 
@@ -2692,7 +2696,7 @@ public class MainController {
             FileChooser fc = new FileChooser();
             fc.setTitle(I18n.t("filechooser.loadXsd"));
             fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(
-            I18n.t("filter.schema"), "*.xsd", "*.dtd", "*.rng", "*.rnc"));
+                I18n.t("filter.schema"), "*.xsd", "*.dtd", "*.rng", "*.rnc", "*.sch", "*.SCH"));
             if (currentDoc != null && currentDoc.getFilePath() != null) {
                 File parent = currentDoc.getFilePath().toAbsolutePath().getParent().toFile();
                 if (parent.isDirectory()) fc.setInitialDirectory(parent);

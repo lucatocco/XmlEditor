@@ -219,7 +219,8 @@ public class MainStage {
         FileChooser fc = new FileChooser();
         fc.setTitle(I18n.t("filechooser.open"));
         fc.getExtensionFilters().addAll(
-            new FileChooser.ExtensionFilter(I18n.t("filter.xmlXsdTxt") + " / P7M", "*.xml", "*.xsd", "*.txt", "*.p7m", "*.P7M"),
+            new FileChooser.ExtensionFilter(I18n.t("filter.xmlXsdTxt") + " / XSLT / Schematron / P7M",
+                "*.xml", "*.xsd", "*.txt", "*.xsl", "*.xslt", "*.sch", "*.p7m", "*.P7M"),
             new FileChooser.ExtensionFilter(I18n.t("filter.allFiles"), "*.*")
         );
         List<File> files = fc.showOpenMultipleDialog(stage);

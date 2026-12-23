@@ -5,20 +5,16 @@ import org.w3c.dom.*;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 
-import javax.xml.XMLConstants;
-import javax.xml.namespace.NamespaceContext;
+import net.sf.saxon.s9api.XdmAtomicValue;
+import net.sf.saxon.s9api.XdmNode;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.xpath.XPath;
-import javax.xml.xpath.XPathConstants;
-import javax.xml.xpath.XPathExpressionException;
-import javax.xml.xpath.XPathFactory;
 import java.io.StringReader;
 import java.util.*;
 
 /**
  * Valutazione XPath su un documento in memoria, con i prefissi dichiarati
- * nel documento stesso raccolti automaticamente nel `NamespaceContext`.
+ * nel documento stesso raccolti automaticamente.
  */
 public final class XPathService {
 
@@ -32,79 +28,60 @@ public final class XPathService {
         }
         Document doc = parse(xml);
 
-        XPathFactory factory = XPathFactory.newInstance();
-        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-        XPath xpath = factory.newXPath();
-        xpath.setNamespaceContext(new DocumentNamespaceContext(doc));
-
-        try {
-            Object evaluated = xpath.evaluate(expression, doc, XPathConstants.NODESET);
-            List<Result> results = nodeResults((NodeList) evaluated);
-            if (!results.isEmpty()) return results;
-        } catch (XPathExpressionException e) {
-            // Forse è un’espressione scalare: si riprova come stringa e, se non
-            // produce nulla, si rilancia l’errore originale più informativo.
-            try {
-                String scalar = xpath.evaluate(expression, doc);
-                if (scalar != null && !scalar.isBlank()) {
-                    return List.of(new Result(expression, scalar.trim()));
-                }
-            } catch (XPathExpressionException ignored) {
-                // si rilancia sotto
-            }
-            throw e;
-        }
-
-        // NodeSet vuoto: potrebbe essere uno scalare (es. count(...)).
-        String scalar = xpath.evaluate(expression, doc);
-        return scalar == null || scalar.isBlank()
-            ? List.of()
-            : List.of(new Result(expression, scalar.trim()));
-    }
-
-    private List<Result> nodeResults(NodeList nodes) {
+        var processor = SaxonEngine.create();
+        var compiler = processor.newXPathCompiler();
+        compiler.setLanguageVersion("3.1");
+        new DocumentNamespaceContext(doc).prefixes.forEach(compiler::declareNamespace);
+        var selector = compiler.compile(expression).load();
+        selector.setContextItem(processor.newDocumentBuilder().wrap(doc));
         List<Result> results = new ArrayList<>();
-        for (int i = 0; i < nodes.getLength(); i++) {
-            Node node = nodes.item(i);
+        Map<Element, Integer> indices = new IdentityHashMap<>();
+        long length = 0;
+        for (var item : selector) {
+            if (results.size() >= 100_000) throw new IllegalArgumentException("XPath: > 100000");
             String path;
             String value;
-            if (node instanceof Attr attr) {
-                Element owner = attr.getOwnerElement();
-                path = buildPath(owner) + "/@" + attr.getName();
-                value = attr.getValue();
-            } else if (node instanceof Text text) {
-                Node parent = text.getParentNode();
-                path = (parent instanceof Element el ? buildPath(el) : "/") + "/text()";
-                value = text.getTextContent();
-            } else if (node instanceof Element el) {
-                path = buildPath(el);
-                value = el.getTextContent();
+            if (!(item instanceof XdmNode xdm) || !(xdm.getExternalNode() instanceof Node node)) {
+                path = expression;
+                value = item instanceof XdmAtomicValue || item instanceof XdmNode
+                    ? item.getStringValue() : item.toString();
             } else {
-                path = "/";
-                value = node.getTextContent();
+                path = switch (node) {
+                    case Attr attr -> buildPath(attr.getOwnerElement(), indices) + "/@" + attr.getName();
+                    case Text text -> (text.getParentNode() instanceof Element el ? buildPath(el, indices) : "") + "/text()";
+                    case Element el -> buildPath(el, indices);
+                    default -> "/";
+                };
+                value = abbreviate(xdm.getStringValue().replaceAll("\\s+", " ").trim());
             }
-            results.add(new Result(path, abbreviate(value == null ? "" : value.replaceAll("\\s+", " ").trim())));
+            length += path.length() + value.length();
+            if (length > 2L * XmlService.MAX_DOM_CHARS) throw new IllegalArgumentException("XPath: > 10000000");
+            results.add(new Result(path, value));
         }
         return results;
     }
 
     /** Percorso stile XPath di un elemento, con indice solo se il nome si ripete tra fratelli. */
-    static String buildPath(Element element) {
+    private static String buildPath(Element element, Map<Element, Integer> indices) {
         Deque<String> segments = new ArrayDeque<>();
         Node current = element;
         while (current instanceof Element el) {
             String name = el.getNodeName();
-            int index = 1;
-            int sameName = 0;
-            Node sibling = el.getParentNode() != null ? el.getParentNode().getFirstChild() : null;
-            while (sibling != null) {
-                if (sibling instanceof Element sib && sib.getNodeName().equals(name)) {
-                    sameName++;
-                    if (sib == el) index = sameName;
+            if (!indices.containsKey(el)) {
+                // Una scansione per famiglia, anche per selezioni con migliaia di fratelli.
+                Map<String, Element> first = new HashMap<>();
+                Map<String, Integer> counts = new HashMap<>();
+                for (Node n = el.getParentNode().getFirstChild(); n != null; n = n.getNextSibling()) {
+                    if (!(n instanceof Element sibling)) continue;
+                    String tag = sibling.getNodeName();
+                    int ordinal = counts.merge(tag, 1, Integer::sum);
+                    if (ordinal == 1) first.put(tag, sibling);
+                    if (ordinal == 2) indices.put(first.get(tag), 1);
+                    indices.put(sibling, ordinal == 1 ? 0 : ordinal);
                 }
-                sibling = sibling.getNextSibling();
             }
-            segments.addFirst("/" + name + (sameName > 1 ? "[" + index + "]" : ""));
+            int index = indices.get(el);
+            segments.addFirst("/" + name + (index > 0 ? "[" + index + "]" : ""));
             current = el.getParentNode();
         }
         return segments.isEmpty() ? "/" : String.join("", segments);
@@ -128,7 +105,7 @@ public final class XPathService {
     }
 
     /** Prefissi raccolti dalle dichiarazioni `xmlns` presenti nel documento. */
-    private static final class DocumentNamespaceContext implements NamespaceContext {
+    private static final class DocumentNamespaceContext {
         private final Map<String, String> prefixes = new LinkedHashMap<>();
 
         DocumentNamespaceContext(Document doc) {
@@ -141,7 +118,7 @@ public final class XPathService {
                 for (int i = 0; i < attrs.getLength(); i++) {
                     Node attr = attrs.item(i);
                     String name = attr.getNodeName();
-                    if (name.equals("xmlns")) {
+                    if (name.equals("xmlns") && element.getParentNode() instanceof Document) {
                         prefixes.putIfAbsent("", attr.getNodeValue());
                     } else if (name.startsWith("xmlns:")) {
                         prefixes.putIfAbsent(name.substring("xmlns:".length()), attr.getNodeValue());
@@ -154,21 +131,5 @@ public final class XPathService {
             }
         }
 
-        @Override public String getNamespaceURI(String prefix) {
-            if (prefix == null) throw new IllegalArgumentException("prefix null");
-            return prefixes.getOrDefault(prefix, XMLConstants.NULL_NS_URI);
-        }
-
-        @Override public String getPrefix(String namespaceURI) {
-            for (Map.Entry<String, String> e : prefixes.entrySet()) {
-                if (e.getValue().equals(namespaceURI)) return e.getKey();
-            }
-            return null;
-        }
-
-        @Override public Iterator<String> getPrefixes(String namespaceURI) {
-            String prefix = getPrefix(namespaceURI);
-            return prefix == null ? Collections.emptyIterator() : List.of(prefix).iterator();
-        }
     }
 }

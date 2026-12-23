@@ -343,6 +343,15 @@ jobs:
           target/app-image/XmlEditor/bin/XmlEditor --help >/dev/null
           # Inizializza il client HTTP anche nel runtime ridotto, senza rete.
           echo '<root/>' > target/smoke.xml
+          # Esegue Saxon e il compilatore Schematron nel runtime effettivo, senza rete.
+          cat > target/smoke.sch <<'SCH'
+          <schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt3">
+            <pattern><rule context="root">
+              <assert test="map{'ok': true()}?ok">XPath 3.1</assert>
+            </rule></pattern>
+          </schema>
+          SCH
+          target/app-image/XmlEditor/bin/XmlEditor validate --schema target/smoke.sch target/smoke.xml | grep -q '^VALID'
           CODE=0
           JAVA_TOOL_OPTIONS="-Dxmleditor.offline=true" target/app-image/XmlEditor/bin/XmlEditor \
             validate --schema https://example.invalid/smoke.xsd target/smoke.xml > target/smoke.log || CODE=$?

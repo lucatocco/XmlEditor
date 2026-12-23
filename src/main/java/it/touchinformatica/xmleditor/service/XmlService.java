@@ -121,7 +121,7 @@ public class XmlService {
         // che crescono a ogni pretty print) e spezza il contenuto misto.
         reindent(doc.getDocumentElement(), 0);
 
-        TransformerFactory tf = TransformerFactory.newInstance();
+        TransformerFactory tf = TransformerFactory.newDefaultInstance();
         Transformer transformer = tf.newTransformer();
         transformer.setOutputProperty(OutputKeys.ENCODING, charset.name());
         transformer.setOutputProperty(OutputKeys.INDENT, "no");
@@ -566,7 +566,7 @@ public class XmlService {
         doc.normalize();
         removeBlankText(doc.getDocumentElement());
 
-        TransformerFactory tf = TransformerFactory.newInstance();
+        TransformerFactory tf = TransformerFactory.newDefaultInstance();
         Transformer transformer = tf.newTransformer();
         transformer.setOutputProperty(OutputKeys.ENCODING, charset.name());
         transformer.setOutputProperty(OutputKeys.INDENT, "no");
@@ -990,7 +990,7 @@ public class XmlService {
             case "dtd" -> validateDtd(() -> xmlText, grammarPath);
             case "rng" -> validateRelaxNg(() -> new InputSource(new StringReader(xmlText)), grammarPath, false);
             case "rnc" -> validateRelaxNg(() -> new InputSource(new StringReader(xmlText)), grammarPath, true);
-            case "sch" -> schematronUnsupported(grammarPath);
+            case "sch" -> schematron().validate(new StreamSource(new StringReader(xmlText)), grammarPath);
             default -> {
                 CompiledSchema compiled = compileSchemaCached(grammarPath, xsdNameOf(grammarPath));
                 if (compiled.schema() == null) {
@@ -1005,7 +1005,7 @@ public class XmlService {
      * Valida un file XML letto in streaming (niente stringa completa in
      * memoria): utile per batch e documenti grandi. L’encoding è quello
      * dichiarato dal documento/BOM, letto dal parser. La grammatica può
-     * essere XSD (`.xsd`), DTD (`.dtd`) o RELAX NG (`.rng`/`.rnc`).
+     * essere XSD (`.xsd`), DTD (`.dtd`), Schematron (`.sch`) o RELAX NG (`.rng`/`.rnc`).
      */
     public ValidationResult validate(Path xmlPath, Path grammarPath) {
         return switch (grammarExtension(grammarPath)) {
@@ -1025,7 +1025,7 @@ public class XmlService {
                     throw new java.io.UncheckedIOException(e);
                 }
             }, grammarPath, grammarExtension(grammarPath).equals("rnc"));
-            case "sch" -> schematronUnsupported(grammarPath);
+            case "sch" -> schematron().validate(new StreamSource(xmlPath.toFile()), grammarPath);
             default -> validateXsdFromPath(xmlPath, grammarPath);
         };
     }
@@ -1097,12 +1097,10 @@ public class XmlService {
         return dot >= 0 && dot + 1 < name.length() ? name.substring(dot + 1) : "";
     }
 
-    private ValidationResult schematronUnsupported(Path grammarPath) {
-        // Jing/Schematron richiederebbe Saxon: non lo includiamo per non
-        // sostituire il TransformerFactory JDK usato dalle trasformazioni XSLT.
-        return new ValidationResult(false, List.of(new ValidationError(0, 0,
-            "Schematron (.sch) validation is not supported by this build",
-            Severity.FATAL, xsdNameOf(grammarPath))));
+    private SchematronService schematron;
+    private synchronized SchematronService schematron() {
+        if (schematron == null) schematron = new SchematronService();
+        return schematron;
     }
 
     /**

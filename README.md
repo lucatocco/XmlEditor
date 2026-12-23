@@ -178,7 +178,7 @@ Each tab is an independent session with its own editor, tree, log and document s
 |--------|----------|
 | Pretty Print | Ctrl+P |
 | Minify | Ctrl+Shift+P |
-| Validate (XSD/DTD/RELAX NG) | Ctrl+E |
+| Validate (XSD/DTD/RELAX NG/Schematron) | Ctrl+E |
 | Explore XSD schema | Ctrl+Shift+X |
 | Set XSD folder | XML menu |
 | Load a single schema | XML menu |
@@ -195,7 +195,7 @@ schema's `targetNamespace` and the root elements it declares — and the documen
 matched against it, from the most reliable criterion to the weakest:
 
 1. a schema loaded manually for the current session (Load Single Schema —
-   `.xsd`, `.dtd`, `.rng` or `.rnc`; folder matching above remains XSD-only)
+   `.xsd`, `.dtd`, `.rng`, `.rnc` or `.sch`; folder matching above remains XSD-only)
 2. the file named in the document's `xsi:schemaLocation` / `noNamespaceSchemaLocation`
 3. **the schema whose `targetNamespace` is the namespace of the document's root
    element** — an exact match, version included
@@ -272,7 +272,15 @@ parser restricted to that local file (plus its local includes), and
 `.rng`/`.rnc` validate via Jing (RELAX NG). Errors land in the same
 Problems panel; a broken grammar is reported as a schema problem. The CLI
 `validate`/batch flows accept the same grammar files via `--schema`.
-(Schematron `.sch` is not supported in this build.)
+
+**ISO Schematron** — choose **XML → Load Single Schema** and select a local
+`.sch` file (up to 5 MB). Press Ctrl+E to check business rules, or use Batch
+Validate Folder to run the active `.sch` against every XML file in a folder.
+SchXslt2 compiles the default phase to XSLT 3.0. Failed assertions are errors;
+successful reports are warnings. Explicit `role="warning"` or `role="info"`
+and `role="error"` or `role="fatal"` override these defaults. Click a problem
+to jump to the matching line when available. Relative includes must stay
+within the schema directory. Schematron reads the original files in place.
 
 **Schema completion** — while typing a tag, attribute or enumerated value
 (or with Ctrl+Space), suggestions come from the selected XSD, following
@@ -305,11 +313,14 @@ local imports/includes and showing `xs:documentation` where present.
   original XML is not saved by exporting. Limits: 5 million characters,
   150,000 elements and attributes, depth 128, 256 columns per view; documents
   with a DOCTYPE are not supported in this view.
-- **XPath…** — evaluate an XPath expression against the current document
-  (prefixes declared in the document are recognised automatically).
-- **XSLT Transform…** — run an `.xsl`/`.xslt` stylesheet (with optional
-  `name=value` parameters) over the current document; only local files are
-  loaded, remote includes are blocked.
+- **XPath 3.1…** — evaluate expressions such as `//item/@code ! upper-case(.)`
+  or `map{'total':sum(//price)}?total`. Document prefixes and the root default
+  namespace are available automatically. Sequences return one row per item.
+  Output is limited to 100,000 rows and 10 million characters.
+- **XSLT 3.0 Transform…** — run an `.xsl`/`.xslt` stylesheet (with optional
+  `name=value` parameters) using Saxon-HE. XML documents and includes loaded
+  by the stylesheet must stay within its directory tree. Network access,
+  external functions, secondary result documents and DTDs are disabled.
 - **Compare with File…** — structural diff against another document in a
   filterable table (type, path, current vs. other values); double-click
   jumps to the element in the current document.
@@ -348,6 +359,8 @@ draft under `~/.xmleditor/drafts` that can be restored after a crash.
 ```bash
 xmleditor --help
 xmleditor validate --schema invoice.xsd invoice.xml
+xmleditor validate --schema rules.sch invoice.xml
+xmleditor batch-validate --schema rules.sch invoices/
 xmleditor validate --schema fatturapa invoice.xml invoice.xml.p7m
 xmleditor invoice-pdf invoice.xml.p7m invoice.pdf
 xmleditor validate --schema https://example.org/schemas/invoice.xsd invoice.xml

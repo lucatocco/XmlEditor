@@ -13,6 +13,33 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Trasformazioni XSLT (stringa e file→file, parametri, cancellazione). */
 class XsltServiceTest {
+    @Test void xslt30LocalIncludeAndMaps(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("part.xsl"), """
+            <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+              <xsl:template match="/"><xsl:value-of select="map{'total':sum(//a)}?total"/></xsl:template>
+            </xsl:stylesheet>""");
+        var main = Files.writeString(dir.resolve("main.xsl"), """
+            <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+              <xsl:include href="part.xsl"/><xsl:output method="text"/>
+            </xsl:stylesheet>""");
+        assertEquals("5", new XsltService().transform("<r><a>2</a><a>3</a></r>", main, Map.of()));
+    }
+
+    @Test void blocksDoctypeAndSecondaryWritesAndPreservesPreviousOutput(@TempDir Path dir) throws Exception {
+        Path in = Files.writeString(dir.resolve("in.xml"), "<!DOCTYPE root><root/>");
+        Path out = Files.writeString(dir.resolve("out.xml"), "original");
+        Path xsl = Files.writeString(dir.resolve("main.xsl"), STYLESHEET);
+        var service = new XsltService();
+        assertThrows(Exception.class, () -> service.transform(in, xsl, out, Map.of(), () -> false));
+        assertEquals("original", Files.readString(out));
+        Path other = dir.resolve("secondary.xml");
+        Files.writeString(xsl, """
+            <xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+              <xsl:template match="/"><xsl:result-document href="%s"><secondary/></xsl:result-document></xsl:template>
+            </xsl:stylesheet>""".formatted(other.toUri()));
+        assertThrows(Exception.class, () -> service.transform("<root/>", xsl, Map.of()));
+        assertFalse(Files.exists(other));
+    }
 
     private static final String STYLESHEET = """
         <?xml version="1.0" encoding="UTF-8"?>
