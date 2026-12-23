@@ -49,14 +49,14 @@ class MainControllerTest {
     @Test
     @DisplayName("estrae l’URL remoto dalla schemaLocation del documento")
     void extractsRemoteSchemaLocation() {
-        String paired = "<p:FatturaElettronica xmlns:p=\"urn:x\" "
+        String paired = "<p:FatturaElettronica xmlns:p=\"http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2\" "
             + "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
-            + "xsi:schemaLocation=\"http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2 "
+            + "xsi:schemaLocation=\"urn:other https://example.org/other.xsd http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2 "
             + "https://example.org/schemas/FatturaElettronica.xsd\">";
         assertEquals("https://example.org/schemas/FatturaElettronica.xsd",
             MainController.extractRemoteSchemaLocation(paired));
 
-        String noNs = "<root noNamespaceSchemaLocation=\"https://example.org/a.xsd\"/>";
+        String noNs = "<root xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:noNamespaceSchemaLocation=\"https://example.org/a.xsd\"/>";
         assertEquals("https://example.org/a.xsd",
             MainController.extractRemoteSchemaLocation(noNs));
 

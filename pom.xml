@@ -39,6 +39,11 @@
     </profiles>
 
     <dependencies>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+            <version>4.12.0</version>
+        </dependency>
         <!-- JavaFX -->
         <dependency>
             <groupId>org.openjfx</groupId>
@@ -135,6 +140,7 @@
                 <configuration>
                     <useModulePath>false</useModulePath>
                     <systemPropertyVariables>
+                        <xmleditor.allowLoopback>true</xmleditor.allowLoopback>
                         <!-- I test non devono toccare le impostazioni reali di chi li
                              esegue: cartella XSD, lingua, file recenti e ultima
                              posizione sono persistiti con java.util.prefs. -->

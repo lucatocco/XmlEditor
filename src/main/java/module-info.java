@@ -4,6 +4,7 @@ module it.touchinformatica.xmleditor {
     requires org.fxmisc.flowless;
     requires org.fxmisc.undo;
     requires java.net.http;
+    requires okhttp3;
     requires java.xml;
     requires java.prefs;
 

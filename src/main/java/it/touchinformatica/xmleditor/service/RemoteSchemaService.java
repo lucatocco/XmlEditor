@@ -1,214 +1,243 @@
 package it.touchinformatica.xmleditor.service;
 
-import javax.xml.stream.XMLInputFactory;
-import javax.xml.stream.XMLStreamConstants;
-import javax.xml.stream.XMLStreamException;
-import javax.xml.stream.XMLStreamReader;
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import it.touchinformatica.xmleditor.util.SecureXmlParsing;
+import okhttp3.*;
+import org.w3c.dom.Element;
+
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
+import java.security.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 
-/**
- * Scarica uno schema remoto (e i suoi import locali relativi) in una cache
- * sotto la home dell’utente, così la validazione resta sul percorso locale
- * già sicuro e riproducibile. Solo `http`/`https`, timeout brevi, limiti di
- * dimensione/numero file: uno schema remoto ostile non deve poter riempire
- * il disco né trascinare risorse arbitrarie.
- */
+/** Snapshot immutabili: pubblica solo dopo aver risolto l'intero grafo XSD. */
 public final class RemoteSchemaService {
-
     public record RemoteSchema(Path mainFile, URI uri, int downloadedFiles) {}
+    private static final String XSD = XMLConstants.W3C_XML_SCHEMA_NS_URI;
+    private static final long LIMIT = 10L << 20;
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+        .callTimeout(Duration.ofSeconds(15))
+        .dns(host -> {
+            var addresses = Dns.SYSTEM.lookup(host);
+            for (var address : addresses) checkAddress(address);
+            return addresses;
+        }).build();
 
-    private static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
-    private static final int MAX_FILES = 50;
-    private static final Duration TIMEOUT = Duration.ofSeconds(15);
+    private static void checkAddress(InetAddress a) throws UnknownHostException {
+        if (a.isLoopbackAddress() && Boolean.getBoolean("xmleditor.allowLoopback")) return;
+        byte[] ip = a.getAddress();
+        int first = ip[0] & 255, second = ip[1] & 255;
+        if (a.isAnyLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress()
+                || a.isSiteLocalAddress() || a.isMulticastAddress()
+                || (ip.length == 16 && ((first & 224) != 32 || (first == 32 && second == 2)))
+                || (ip.length == 4 && (first == 0 || first >= 240
+                    || (first == 100 && second >= 64 && second <= 127)
+                    || (first == 198 && (second == 18 || second == 19))))) {
+            throw new UnknownHostException("Non-public schema address: " + a.getHostAddress());
+        }
+    }
 
     public static Path defaultCacheDir() {
-        String override = System.getProperty("xmleditor.remoteSchemaCache");
-        if (override != null && !override.isBlank()) return Path.of(override);
-        return Path.of(System.getProperty("user.home"), ".xmleditor", "remote-schemas");
+        return Path.of(System.getProperty("xmleditor.remoteSchemaCache",
+            Path.of(System.getProperty("user.home"), ".xmleditor", "remote-schemas").toString()));
     }
 
-    public RemoteSchema resolve(URI remoteUri) throws IOException, OperationCancelledException {
-        return resolve(remoteUri, defaultCacheDir(), () -> false);
+    public RemoteSchema resolve(URI uri) throws IOException, OperationCancelledException {
+        return resolve(uri, defaultCacheDir());
     }
 
-    public RemoteSchema resolve(URI remoteUri, Path cacheDir)
+    public RemoteSchema resolve(URI uri, Path cache) throws IOException, OperationCancelledException {
+        return resolve(uri, cache, () -> false);
+    }
+
+    private static URI checked(URI uri) throws IOException {
+        if (uri.getHost() == null || uri.getRawUserInfo() != null || uri.getFragment() != null
+                || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())))
+            throw new IOException("Invalid HTTP(S) schema URL");
+        if (uri.getHost().equalsIgnoreCase("www.w3.org") && uri.getScheme().equalsIgnoreCase("http"))
+            uri = URI.create("https" + uri.toString().substring(4));
+        return uri.normalize();
+    }
+
+    private static void check(BooleanSupplier cancelled) throws OperationCancelledException {
+        if (cancelled.getAsBoolean()) throw new OperationCancelledException();
+    }
+
+    public RemoteSchema resolve(URI uri, Path cache, BooleanSupplier cancelled)
             throws IOException, OperationCancelledException {
-        return resolve(remoteUri, cacheDir, () -> false);
-    }
-
-    public RemoteSchema resolve(URI remoteUri, Path cacheDir, BooleanSupplier cancelled)
-            throws IOException, OperationCancelledException {
-        Objects.requireNonNull(remoteUri, "remoteUri");
-        String scheme = remoteUri.getScheme();
-        if (scheme == null || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
-            throw new IOException("Only http/https schema URLs are supported: " + remoteUri);
+        check(cancelled);
+        URI main = checked(uri);
+        Path root = Files.createDirectories(cache.resolve("v2-" + key(main)));
+        Path index = root.resolve("current");
+        Properties previous = new Properties();
+        if (Files.isRegularFile(index)) {
+            try (var in = Files.newInputStream(index)) { previous.load(in); }
         }
-        BooleanSupplier isCancelled = cancelled != null ? cancelled : () -> false;
+        String oldId = previous.getProperty("snapshot", "");
+        Path old = oldId.matches("set-[0-9]+") ? root.resolve(oldId) : null;
+        boolean complete = old != null && previous.stringPropertyNames().stream()
+            .filter(k -> k.endsWith(".xsd")).allMatch(k -> Files.isRegularFile(old.resolve(k)));
+        boolean offline = Boolean.getBoolean("xmleditor.offline");
+        String name = file(main);
+        if (complete && Files.isRegularFile(old.resolve(name)) && (offline ||
+                System.currentTimeMillis() - Files.getLastModifiedTime(index).toMillis()
+                    < Duration.ofHours(24).toMillis()))
+            return new RemoteSchema(old.resolve(name), uri, 0);
+        if (offline) throw new IOException("Offline: no complete cached schema");
 
-        URI mainUri = remoteUri.normalize();
-        URI baseDir = mainUri.resolve(".");
-        Path root = cacheDir.resolve(keyFor(mainUri));
-        Files.createDirectories(root);
-
-        HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(TIMEOUT)
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
-
-        Map<URI, Path> downloaded = new LinkedHashMap<>();
-        Deque<URI> queue = new ArrayDeque<>();
-        queue.add(mainUri);
-        while (!queue.isEmpty()) {
-            if (isCancelled.getAsBoolean()) throw new OperationCancelledException();
-            URI current = queue.removeFirst().normalize();
-            if (downloaded.containsKey(current)) continue;
-            if (downloaded.size() >= MAX_FILES) {
-                throw new IOException("Too many remote schema files (limit " + MAX_FILES + ")");
+        Path stage = Files.createTempDirectory(root, "set-");
+        boolean published = false;
+        try {
+            Properties next = new Properties();
+            Set<URI> queue = new LinkedHashSet<>();
+            queue.add(main);
+            long total = 0;
+            int count = 0;
+            while (!queue.isEmpty()) {
+                check(cancelled);
+                URI current = queue.iterator().next();
+                queue.remove(current);
+                String local = file(current);
+                if (next.containsKey(local)) continue;
+                if (next.size() >= 50) throw new IOException("Too many schema files");
+                String tag = complete ? previous.getProperty(local, "") : "";
+                Download result = fetch(current, tag, cancelled);
+                Path raw = stage.resolve(local + ".raw");
+                if (result.bytes == null) {
+                    Files.copy(old.resolve(raw.getFileName()), raw);
+                } else {
+                    Files.write(raw, result.bytes);
+                    count++;
+                }
+                total += Files.size(raw);
+                if (total > 50L << 20) throw new IOException("Schema set exceeds 50 MiB");
+                rewrite(raw, stage.resolve(local), result.base, queue);
+                next.setProperty(local, result.etag);
             }
-            Path local = localPathFor(root, baseDir, current);
-            download(client, current, local);
-            downloaded.put(current, local);
-
-            if (hasExtension(current, "xsd")) {
-                for (String location : schemaLocations(local)) {
-                    try {
-                        URI resolved = current.resolve(location);
-                        String resolvedScheme = resolved.getScheme();
-                        if (resolvedScheme != null
-                                && ("http".equalsIgnoreCase(resolvedScheme)
-                                    || "https".equalsIgnoreCase(resolvedScheme))
-                                && !downloaded.containsKey(resolved.normalize())) {
-                            queue.addLast(resolved.normalize());
-                        }
-                    } catch (IllegalArgumentException ignored) {
-                        // schemaLocation non valida: la validazione locale la segnalerà.
+            check(cancelled);
+            if (complete && next.size() + 1 == previous.size()) {
+                boolean same = true;
+                for (String local : next.stringPropertyNames()) {
+                    if (!next.getProperty(local).equals(previous.getProperty(local))
+                            || Files.mismatch(stage.resolve(local), old.resolve(local)) != -1) {
+                        same = false;
+                        break;
                     }
                 }
+                if (same) {
+                    Files.setLastModifiedTime(index, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()));
+                    return new RemoteSchema(old.resolve(name), uri, count);
+                }
             }
-        }
-        return new RemoteSchema(downloaded.get(mainUri), mainUri, downloaded.size());
-    }
-
-    private static void download(HttpClient client, URI uri, Path local) throws IOException {
-        if (local.getParent() != null) Files.createDirectories(local.getParent());
-        HttpRequest request = HttpRequest.newBuilder(uri)
-            .timeout(TIMEOUT)
-            .header("Accept", "application/xml, text/xml, */*")
-            .header("User-Agent", "XmlEditor")
-            .GET()
-            .build();
-        HttpResponse<byte[]> response;
-        try {
-            response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Download interrupted: " + uri, e);
-        }
-        if (response.statusCode() != 200) {
-            throw new IOException("HTTP " + response.statusCode() + " for " + uri);
-        }
-        byte[] body = response.body();
-        if (body.length > MAX_FILE_BYTES) {
-            throw new IOException("Remote schema too large ("
-                + (body.length / (1024 * 1024)) + " MB): " + uri);
-        }
-        Path tmp = Files.createTempFile(local.getParent(), ".download-", ".tmp");
-        try {
-            Files.write(tmp, body);
+            next.setProperty("snapshot", stage.getFileName().toString());
+            Path tmp = Files.createTempFile(root, "index-", ".tmp");
             try {
-                Files.move(tmp, local, StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, local, StandardCopyOption.REPLACE_EXISTING);
-            }
+                try (var out = Files.newOutputStream(tmp)) { next.store(out, null); }
+                Files.move(tmp, index, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                published = true;
+            } finally { Files.deleteIfExists(tmp); }
+            return new RemoteSchema(stage.resolve(name), uri, count);
         } finally {
-            Files.deleteIfExists(tmp);
-        }
-    }
-
-    private static Path localPathFor(Path root, URI baseDir, URI current) {
-        String relative = null;
-        try {
-            if (current.toString().startsWith(baseDir.toString())) {
-                relative = baseDir.relativize(current).getPath();
-            }
-        } catch (IllegalArgumentException ignored) { }
-        if (relative == null || relative.isBlank() || relative.contains("..")) {
-            String host = current.getHost() == null ? "remote" : current.getHost();
-            String path = current.getPath() == null ? "" : current.getPath();
-            relative = host + path;
-        }
-        Path resolved = root;
-        for (String segment : relative.split("/")) {
-            if (segment.isBlank() || segment.equals(".") || segment.equals("..")) continue;
-            resolved = resolved.resolve(sanitize(segment));
-        }
-        // Difesa in profondità: il percorso finale deve restare nella cache.
-        if (!resolved.normalize().startsWith(root.normalize())) {
-            resolved = root.resolve("schema.xsd");
-        }
-        if (Files.isDirectory(resolved) || resolved.equals(root)) {
-            resolved = resolved.resolve("schema.xsd");
-        }
-        return resolved.normalize();
-    }
-
-    private static String sanitize(String segment) {
-        return segment.replaceAll("[^A-Za-z0-9._\\-]", "_");
-    }
-
-    private static boolean hasExtension(URI uri, String extension) {
-        String path = uri.getPath();
-        return path != null && path.toLowerCase(Locale.ROOT).endsWith("." + extension);
-    }
-
-    private static List<String> schemaLocations(Path xsdFile) {
-        List<String> locations = new ArrayList<>();
-        XMLInputFactory factory = XMLInputFactory.newInstance();
-        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
-        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
-        try (InputStream in = Files.newInputStream(xsdFile)) {
-            XMLStreamReader reader = factory.createXMLStreamReader(in);
-            try {
-                while (reader.hasNext()) {
-                    if (reader.next() == XMLStreamConstants.START_ELEMENT) {
-                        String local = reader.getLocalName();
-                        if ("import".equals(local) || "include".equals(local)
-                                || "redefine".equals(local)) {
-                            String location = reader.getAttributeValue(null, "schemaLocation");
-                            if (location != null && !location.isBlank()) {
-                                locations.add(location.trim());
-                            }
-                        }
-                    }
+            if (!published) {
+                try (var paths = Files.newDirectoryStream(stage)) {
+                    for (Path p : paths) Files.deleteIfExists(p);
                 }
-            } finally {
-                try { reader.close(); } catch (XMLStreamException ignored) { }
+                Files.deleteIfExists(stage);
             }
-        } catch (IOException | XMLStreamException e) {
-            // Schema non leggibile come XML: nessun import da seguire.
         }
-        return locations;
     }
 
-    private static String keyFor(URI uri) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                .digest(uri.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest).substring(0, 16);
-        } catch (NoSuchAlgorithmException e) {
-            return Integer.toHexString(uri.toString().hashCode());
+    private record Download(URI base, byte[] bytes, String etag) {}
+
+    private static Download fetch(URI uri, String tag, BooleanSupplier cancelled)
+            throws IOException, OperationCancelledException {
+        for (int i = 0; i <= 5; i++) {
+            check(cancelled);
+            HttpUrl url = HttpUrl.get(uri.toASCIIString());
+            // OkHttp può saltare il resolver DNS per gli IP letterali.
+            if (url.host().contains(":") || url.host().matches("[0-9.]+"))
+                checkAddress(InetAddress.getByName(url.host()));
+            Request.Builder request = new Request.Builder().url(url).header("User-Agent", "XmlEditor");
+            if (!tag.isEmpty()) request.header("If-None-Match", tag);
+            try (Response response = CLIENT.newCall(request.build()).execute()) {
+                if (response.isRedirect()) {
+                    String location = response.header("Location");
+                    if (location == null) throw new IOException("Missing redirect URL");
+                    URI target = checked(uri.resolve(location));
+                    if (url.isHttps() && !"https".equalsIgnoreCase(target.getScheme()))
+                        throw new IOException("Insecure redirect");
+                    uri = target;
+                    tag = "";
+                    continue;
+                }
+                if (response.code() == 304 && !tag.isEmpty()) return new Download(uri, null, tag);
+                if (response.code() != 200 || response.body() == null)
+                    throw new IOException("HTTP " + response.code() + " for " + uri.getHost());
+                var in = response.body().byteStream();
+                var out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[16384];
+                for (int n; (n = in.read(buffer)) != -1;) {
+                    check(cancelled);
+                    if (out.size() + n > LIMIT) throw new IOException("Schema exceeds 10 MiB");
+                    out.write(buffer, 0, n);
+                }
+                return new Download(uri, out.toByteArray(), response.header("ETag", ""));
+            }
         }
+        throw new IOException("Too many redirects");
+    }
+
+    private static void rewrite(Path raw, Path target, URI base, Set<URI> queue) throws IOException {
+        try {
+            var factory = DocumentBuilderFactory.newNSInstance();
+            SecureXmlParsing.harden(factory);
+            var doc = factory.newDocumentBuilder().parse(raw.toFile());
+            var root = doc.getDocumentElement();
+            if (!XSD.equals(root.getNamespaceURI()) || !"schema".equals(root.getLocalName()))
+                throw new IOException("Expected an XML Schema");
+            var nodes = doc.getElementsByTagName("*");
+            for (int i = 0; i < nodes.getLength(); i++) {
+                Element e = (Element) nodes.item(i);
+                if (e.hasAttributeNS(XMLConstants.XML_NS_URI, "base"))
+                    throw new IOException("Unsupported xml:base in remote XSD");
+                if (!XSD.equals(e.getNamespaceURI()) || !e.hasAttribute("schemaLocation")) continue;
+                if (!Set.of("import", "include", "redefine").contains(e.getLocalName()))
+                    throw new IOException("Unexpected schemaLocation");
+                URI dependency = checked(base.resolve(e.getAttribute("schemaLocation").trim()));
+                queue.add(dependency);
+                if (queue.size() > 50) throw new IOException("Too many schema files");
+                e.setAttribute("schemaLocation", file(dependency));
+            }
+            // Serializzare la radice esclude il DOCTYPE legacy dello schema W3C XMLDSig.
+            TransformerFactory.newDefaultInstance().newTransformer()
+                .transform(new DOMSource(root), new StreamResult(target.toFile()));
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("Invalid remote XSD: " + e.getMessage(), e);
+        }
+    }
+
+    private static String file(URI uri) {
+        String path = uri.getPath();
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        if (!name.matches("[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,80}\\.xsd")) name = "schema.xsd";
+        return key(uri) + "-" + name;
+    }
+
+    private static String key(URI uri) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(uri.toASCIIString().getBytes(StandardCharsets.UTF_8)), 0, 12);
+        } catch (NoSuchAlgorithmException e) { throw new AssertionError(e); }
     }
 }

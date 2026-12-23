@@ -217,14 +217,29 @@ selected is used as-is in that case.
 `http(s)` URL, pressing validate (Ctrl+E) offers to download it:
 **XML → Load Schema from URL…** does the same on demand for any URL you
 type. The schema and every `xs:import`/`xs:include` it reaches are
-downloaded into `~/.xmleditor/remote-schemas/` (10 MB and 50 files max,
-15 s timeouts, only `http`/`https`) and validation then runs against the
+downloaded into `~/.xmleditor/remote-schemas/` (10 MiB per file, 50 MiB and
+50 files per set, 15 s per HTTP request, public HTTP(S) addresses only).
+Absolute and relative imports are rewritten to local names. Complete snapshots
+are reused for 24 hours, then refreshed with ETags where available. To use
+only complete cached sets regardless of age, set the JVM property
+`-Dxmleditor.offline=true`. Validation then runs against the
 local copy, so the JAXP parser itself never fetches remote grammars.
 Note that in `schemaLocation` the namespace and the location are separate
 tokens: a FatturaPA namespace such as
 `http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2` is an
-identifier, not a downloadable schema — the download offer appears only
-when the actual location token is an `http(s)` URL.
+identifier, not a downloadable schema. To override document hints after local
+matching, create `~/.xmleditor/catalog.xml` in Java properties XML format:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">
+<properties>
+  <entry key="urn:example">https://example.org/schema.xsd</entry>
+  <entry key="urn:example|V2">https://example.org/v2.xsd</entry>
+</properties>
+```
+
+The optional key suffix after `|` matches the root's `versione` attribute.
 
 **Other grammars** — a manually loaded `.dtd` validates with a validating
 parser restricted to that local file (plus its local includes), and

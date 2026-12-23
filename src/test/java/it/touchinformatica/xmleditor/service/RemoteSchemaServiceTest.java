@@ -62,8 +62,35 @@ class RemoteSchemaServiceTest {
         assertEquals(2, resolved.downloadedFiles());
         assertTrue(Files.isRegularFile(resolved.mainFile()));
         assertTrue(Files.readString(resolved.mainFile()).contains("urn:main"));
-        Path types = resolved.mainFile().resolveSibling("types.xsd");
+        Path types = resolved.mainFile().resolveSibling(Files.readString(resolved.mainFile())
+            .split("schemaLocation=\"")[1].split("\"")[0]);
         assertTrue(Files.isRegularFile(types), "types.xsd importato non scaricato: " + types);
+        URI url = uri("/schemas/main.xsd");
+        Files.setLastModifiedTime(resolved.mainFile().getParent().getParent().resolve("current"),
+            java.nio.file.attribute.FileTime.fromMillis(0));
+        var refresh = new RemoteSchemaService().resolve(url, cache);
+        assertEquals(2, refresh.downloadedFiles());
+        assertEquals(resolved.mainFile(), refresh.mainFile());
+        server.close();
+        assertEquals(0, new RemoteSchemaService().resolve(url, cache).downloadedFiles());
+    }
+
+    @Test
+    void refusesPrivateNetworksAndLocalImports(@TempDir Path cache) throws Exception {
+        var service = new RemoteSchemaService();
+        assertThrows(IOException.class, () -> service.resolve(URI.create("http://192.168.1.1/a"), cache));
+        try (var other = new LocalHttpServer(Map.of("/a", MAIN.replace("types.xsd", "file:///tmp/types.xsd")))) {
+            assertThrows(IOException.class, () -> service.resolve(URI.create(other.url("/a")), cache));
+        }
+    }
+
+    @Test
+    void absoluteImportWithoutExtension(@TempDir Path cache) throws Exception {
+        try (var other = new LocalHttpServer(Map.of("/a", MAIN.replace("types.xsd", server.url("/schemas/types.xsd"))))) {
+            var result = new XmlService().validate("<m:root xmlns:m='urn:main'><a/></m:root>",
+                URI.create(other.url("/a")), cache);
+            assertTrue(result.valid(), result.errors().toString());
+        }
     }
 
     @Test
