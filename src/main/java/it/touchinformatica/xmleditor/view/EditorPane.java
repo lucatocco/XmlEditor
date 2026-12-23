@@ -2,6 +2,7 @@ package it.touchinformatica.xmleditor.view;
 
 import it.touchinformatica.xmleditor.util.XmlSyntaxHighlighter;
 import javafx.application.Platform;
+import javafx.geometry.Point2D;
 import javafx.scene.input.KeyEvent;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -18,6 +19,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.prefs.Preferences;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -37,6 +39,7 @@ public class EditorPane extends StackPane {
     /** Il file aperto aveva un BOM: resta fuori dal testo, torna al salvataggio. */
     private boolean bom;
     private boolean disposed;
+    private Consumer<CompletionContext> completionCallback;
     private final Runnable stopHighlighting;
 
     private static final Preferences PREFS = Preferences.userNodeForPackage(EditorPane.class);
@@ -51,6 +54,7 @@ public class EditorPane extends StackPane {
         applyFontSize();
         this.stopHighlighting = XmlSyntaxHighlighter.bind(codeArea, EditorPane::findMatchingTagRanges);
         installAutoCloseTags();
+        installCompletionTriggers();
 
         // Traccia modifiche utente
         codeArea.textProperty().addListener((obs, old, val) -> {
@@ -280,6 +284,159 @@ public class EditorPane extends StackPane {
             codeArea.selectRange(range[0], range[1]);
             codeArea.requestFollowCaret();
         });
+    }
+
+    // ── Completamento assistito ──────────────────────
+
+    public enum CompletionKind { CHILD_ELEMENT, ATTRIBUTE_NAME, ATTRIBUTE_VALUE, CLOSING_TAG, NONE }
+
+    /**
+     * Contesto di completamento al caret: tipo, testo parziale già digitato,
+     * antenati, elemento/attributo correnti e intervallo da sostituire.
+     */
+    public record CompletionContext(CompletionKind kind, String partial,
+                                    List<BreadcrumbSegment> ancestors,
+                                    String currentElement, String currentAttribute,
+                                    int replaceStart, int replaceEnd) {
+        public List<String> ancestorNames() {
+            return ancestors.stream().map(BreadcrumbSegment::name).toList();
+        }
+    }
+
+    public void setCompletionCallback(Consumer<CompletionContext> callback) {
+        this.completionCallback = callback;
+    }
+
+    /** Contesto corrente, per invocazione manuale (Ctrl+Space). */
+    public void requestCompletion() {
+        if (!disposed && completionCallback != null) {
+            completionCallback.accept(getCompletionContext(true));
+        }
+    }
+
+    public CompletionContext getCompletionContext() {
+        return completionContextAt(codeArea.getText(), codeArea.getCaretPosition(), false);
+    }
+
+    public CompletionContext getCompletionContext(boolean manual) {
+        return completionContextAt(codeArea.getText(), codeArea.getCaretPosition(), manual);
+    }
+
+    static CompletionContext completionContextAt(String text, int caret, boolean manual) {
+        int limit = Math.max(0, Math.min(caret, text.length()));
+        List<BreadcrumbSegment> crumbs = breadcrumbAt(text, limit);
+        String lastName = crumbs.isEmpty() ? null : crumbs.get(crumbs.size() - 1).name();
+        CompletionContext none = new CompletionContext(CompletionKind.NONE, "",
+            crumbs, lastName, null, limit, limit);
+
+        int lt = limit > 0 ? text.lastIndexOf('<', limit - 1) : -1;
+        if (lt < 0) {
+            return manual
+                ? new CompletionContext(CompletionKind.CHILD_ELEMENT, "", crumbs, lastName, null, limit, limit)
+                : none;
+        }
+
+        TagInfo tagAtLt = parseTag(text, lt);
+        boolean insideTag = !(tagAtLt != null && tagAtLt.end() <= limit);
+        if (!insideTag) {
+            // Caret nel contenuto dopo un tag completo: nessun completamento
+            // automatico; su richiesta esplicita si suggeriscono i figli.
+            return manual
+                ? new CompletionContext(CompletionKind.CHILD_ELEMENT, "", crumbs, lastName, null, limit, limit)
+                : none;
+        }
+
+        String segment = text.substring(lt, limit);
+        if (segment.startsWith("</")) {
+            Matcher m = Pattern.compile("^</([A-Za-z_][A-Za-z0-9_.:-]*)").matcher(segment);
+            String partial = m.find() ? m.group(1) : "";
+            return new CompletionContext(CompletionKind.CLOSING_TAG, partial, crumbs,
+                lastName, null, lt + 2, limit);
+        }
+        if (segment.startsWith("<!") || segment.startsWith("<?")) return none;
+
+        Matcher nameMatcher = Pattern.compile("^<([A-Za-z_][A-Za-z0-9_.:-]*)").matcher(segment);
+        if (!nameMatcher.find()) {
+            // Solo "<" (o "<" seguito da spazi): contesto elemento figlio.
+            return new CompletionContext(CompletionKind.CHILD_ELEMENT, "", crumbs, lastName, null, limit, limit);
+        }
+        String elementName = nameMatcher.group(1);
+
+        // Dentro un valore tra virgolette?
+        char quote = 0;
+        int quoteStart = -1;
+        for (int i = lt; i < limit; i++) {
+            char c = text.charAt(i);
+            if (quote == 0) {
+                if (c == '"' || c == '\'') {
+                    quote = c;
+                    quoteStart = i;
+                }
+            } else if (c == quote) {
+                quote = 0;
+            }
+        }
+        if (quote != 0) {
+            Matcher am = Pattern.compile("([A-Za-z_][A-Za-z0-9_.:-]*)\\s*=\\s*$")
+                .matcher(text.substring(lt, quoteStart));
+            String attribute = am.find() ? am.group(1) : null;
+            return new CompletionContext(CompletionKind.ATTRIBUTE_VALUE,
+                text.substring(quoteStart + 1, limit), crumbs, elementName, attribute,
+                quoteStart + 1, limit);
+        }
+
+        int lastWhitespace = -1;
+        for (int i = limit - 1; i > lt; i--) {
+            if (Character.isWhitespace(text.charAt(i))) {
+                lastWhitespace = i;
+                break;
+            }
+        }
+        if (lastWhitespace < 0) {
+            // Sta ancora scrivendo il nome del tag: completamento elemento.
+            return new CompletionContext(CompletionKind.CHILD_ELEMENT, elementName,
+                crumbs, lastName, null, lt + 1, limit);
+        }
+        String partial = text.substring(lastWhitespace + 1, limit);
+        if (partial.contains("=")) return none;
+        return new CompletionContext(CompletionKind.ATTRIBUTE_NAME, partial, crumbs,
+            elementName, null, limit - partial.length(), limit);
+    }
+
+    private void installCompletionTriggers() {
+        codeArea.addEventFilter(KeyEvent.KEY_TYPED, e -> {
+            if (disposed || completionCallback == null) return;
+            String ch = e.getCharacter();
+            if (ch == null || ch.length() != 1) return;
+            char c = ch.charAt(0);
+            boolean relevant = c == '<' || c == '"' || c == '\''
+                || Character.isLetter(c) || c == '_' || c == ':';
+            if (!relevant) return;
+            Platform.runLater(() -> {
+                if (!disposed && completionCallback != null) {
+                    completionCallback.accept(getCompletionContext());
+                }
+            });
+        });
+    }
+
+    /** Applica un suggerimento sostituendo [start,end) e mettendo il caret dopo il testo inserito. */
+    public void applyCompletion(int start, int end, String insert) {
+        runOnFx(() -> {
+            int from = Math.max(0, Math.min(start, codeArea.getLength()));
+            int to = Math.max(from, Math.min(end, codeArea.getLength()));
+            String value = insert != null ? insert : "";
+            codeArea.replaceText(from, to, value);
+            codeArea.moveTo(from + value.length());
+            codeArea.requestFollowCaret();
+        });
+    }
+
+    /** Coordinate schermo del bordo inferiore del caret, per posizionare il popup. */
+    public Point2D getCaretScreenPosition() {
+        return codeArea.getCaretBounds()
+            .map(b -> codeArea.localToScreen(b.getMinX(), b.getMaxY()))
+            .orElse(null);
     }
 
     public int getLineCount() {
@@ -621,6 +778,7 @@ public class EditorPane extends StackPane {
     /** Libera il thread del syntax highlighting. Da chiamare alla chiusura del tab. */
     public void dispose() {
         disposed = true;
+        completionCallback = null;
         if (stopHighlighting != null) stopHighlighting.run();
     }
 }

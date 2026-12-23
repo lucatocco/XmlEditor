@@ -125,6 +125,7 @@ Each tab is an independent session with its own editor, tree, log and document s
 | Find & Replace (case/regex options) | Ctrl+H |
 | Select matching tag pair | Ctrl+Shift+M |
 | Format selection | Ctrl+Shift+F |
+| Schema completion (elements/attributes/values) | Ctrl+Space |
 | Go to line | Ctrl+G |
 
 ### Settings
@@ -202,6 +203,10 @@ relative `schemaLocation` values keep working; the folder is indexed recursively
 so imported schemas in subfolders stay discoverable. Remote imports (`http…`) are
 skipped with a warning, and a failed copy never blocks validation — the file you
 selected is used as-is in that case.
+
+**Schema completion** — while typing a tag, attribute or enumerated value
+(or with Ctrl+Space), suggestions come from the selected XSD, following
+local imports/includes and showing `xs:documentation` where present.
 
 **XML tools** (XML menu, all results open in a new tab or a dedicated dialog):
 - **XPath…** — evaluate an XPath expression against the current document

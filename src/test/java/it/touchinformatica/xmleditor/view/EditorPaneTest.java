@@ -62,6 +62,44 @@ class EditorPaneTest {
     }
 
     @Test
+    @DisplayName("il contesto riconosce figlio, attributo, valore e chiusura")
+    void completionContexts() {
+        String child = "<root><fa";
+        var childCtx = EditorPane.completionContextAt(child, child.length(), false);
+        assertEquals(EditorPane.CompletionKind.CHILD_ELEMENT, childCtx.kind());
+        assertEquals("fa", childCtx.partial());
+        assertEquals("root", childCtx.currentElement());
+        assertEquals(child.indexOf("fa"), childCtx.replaceStart());
+
+        String attr = "<root><item st";
+        var attrCtx = EditorPane.completionContextAt(attr, attr.length(), false);
+        assertEquals(EditorPane.CompletionKind.ATTRIBUTE_NAME, attrCtx.kind());
+        assertEquals("st", attrCtx.partial());
+        assertEquals("item", attrCtx.currentElement());
+
+        String value = "<root><item status=\"sh";
+        var valueCtx = EditorPane.completionContextAt(value, value.length(), false);
+        assertEquals(EditorPane.CompletionKind.ATTRIBUTE_VALUE, valueCtx.kind());
+        assertEquals("sh", valueCtx.partial());
+        assertEquals("status", valueCtx.currentAttribute());
+
+        String closing = "<root></ro";
+        var closeCtx = EditorPane.completionContextAt(closing, closing.length(), false);
+        assertEquals(EditorPane.CompletionKind.CLOSING_TAG, closeCtx.kind());
+        assertEquals("ro", closeCtx.partial());
+    }
+
+    @Test
+    @DisplayName("nel testo normale il contesto automatico è NONE, quello manuale è figlio")
+    void contentContextOnlyWhenManual() {
+        String xml = "<root>hello";
+        assertEquals(EditorPane.CompletionKind.NONE,
+            EditorPane.completionContextAt(xml, xml.length(), false).kind());
+        assertEquals(EditorPane.CompletionKind.CHILD_ELEMENT,
+            EditorPane.completionContextAt(xml, xml.length(), true).kind());
+    }
+
+    @Test
     @DisplayName("trova l’elemento anche con il cursore nel tag di chiusura")
     void findsElementRangeFromClosingTag() {
         String xml = "<r><a>x</a></r>";

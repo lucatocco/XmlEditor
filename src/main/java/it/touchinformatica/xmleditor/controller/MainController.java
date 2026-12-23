@@ -25,14 +25,18 @@ import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
 import javafx.scene.control.*;
+import javafx.geometry.Point2D;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.KeyCode;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
+import javafx.stage.Popup;
+import javafx.stage.PopupWindow;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.util.Duration;
@@ -119,6 +123,8 @@ public class MainController {
     private volatile Path pendingXsdPath;
     /** Token dell’operazione lunga corrente (pretty print, batch, ricerca…): null se nessuna. */
     private volatile AtomicBoolean runningOperationCancel;
+    private final AtomicLong completionGeneration = new AtomicLong();
+    private PopupWindow completionPopup;
     private volatile boolean disposed;
 
     private XmlDocument currentDoc;
@@ -160,6 +166,7 @@ public class MainController {
             if (subtree != null) copyToClipboard(subtree);
         });
         problemsPane.setOnProblemSelected(err -> editorPane.goToLine(err.line()));
+        editorPane.setCompletionCallback(this::showCompletionPopup);
 
         // Statusbar: riga:colonna in tempo reale
         editorPane.getCodeArea().caretPositionProperty().addListener((obs, old, pos) -> {
@@ -255,6 +262,8 @@ public class MainController {
         if (cancel != null) cancel.set(true);
         runningOperationCancel = null;
         statusBar.hideCancel();
+        completionGeneration.incrementAndGet();
+        Platform.runLater(this::hideCompletionPopup);
         openGeneration.incrementAndGet();
         xsdInstallGeneration.incrementAndGet();
         pendingXsdPath = null;
@@ -287,6 +296,116 @@ public class MainController {
     /** Seleziona l’elemento attorno al caret (Ctrl+Shift+M). */
     public void selectMatchingTag() {
         editorPane.selectMatchingTag();
+    }
+
+    /** Richiede il completamento schema al caret (Ctrl+Space). */
+    public void requestCompletion() {
+        editorPane.requestCompletion();
+    }
+
+    private void showCompletionPopup(EditorPane.CompletionContext ctx) {
+        if (disposed || ctx == null || ctx.kind() == EditorPane.CompletionKind.NONE) return;
+        Path schema = pendingXsdPath != null ? pendingXsdPath : currentXsdPath;
+        if (ctx.kind() != EditorPane.CompletionKind.CLOSING_TAG && schema == null) return;
+
+        long gen = completionGeneration.incrementAndGet();
+        String capturedText = editorPane.getText();
+        int capturedCaret = editorPane.getCodeArea().getCaretPosition();
+        Thread.ofVirtual().start(() -> {
+            List<it.touchinformatica.xmleditor.service.SchemaCompletionService.Suggestion> suggestions;
+            try {
+                var service = new it.touchinformatica.xmleditor.service.SchemaCompletionService();
+                suggestions = switch (ctx.kind()) {
+                    case CHILD_ELEMENT -> service.childElementSuggestions(
+                        schema, ctx.currentElement(), ctx.partial());
+                    case ATTRIBUTE_NAME -> service.attributeSuggestions(
+                        schema, ctx.currentElement(), ctx.partial());
+                    case ATTRIBUTE_VALUE -> service.attributeValueSuggestions(
+                        schema, ctx.currentElement(), ctx.currentAttribute(), ctx.partial());
+                    case CLOSING_TAG -> it.touchinformatica.xmleditor.service.SchemaCompletionService
+                        .closingSuggestions(ctx.ancestorNames(), ctx.partial());
+                    case NONE -> List.of();
+                };
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (!disposed && gen == completionGeneration.get()) hideCompletionPopup();
+                });
+                return;
+            }
+            List<it.touchinformatica.xmleditor.service.SchemaCompletionService.Suggestion> found =
+                suggestions;
+            Platform.runLater(() -> {
+                if (disposed || gen != completionGeneration.get()) return;
+                if (!editorPane.getText().equals(capturedText)
+                        || editorPane.getCodeArea().getCaretPosition() != capturedCaret) return;
+                if (found.isEmpty()) {
+                    hideCompletionPopup();
+                    return;
+                }
+                showCompletionList(ctx, found);
+            });
+        });
+    }
+
+    private void showCompletionList(EditorPane.CompletionContext ctx,
+                                    List<it.touchinformatica.xmleditor.service.SchemaCompletionService.Suggestion> suggestions) {
+        hideCompletionPopup();
+        Point2D position = editorPane.getCaretScreenPosition();
+        Window window = editorPane.getScene() != null ? editorPane.getScene().getWindow() : null;
+        if (position == null || window == null) return;
+
+        ListView<it.touchinformatica.xmleditor.service.SchemaCompletionService.Suggestion> list =
+            new ListView<>();
+        list.getItems().setAll(suggestions);
+        list.setPrefWidth(340);
+        list.setPrefHeight(Math.min(260, Math.max(64, suggestions.size() * 26 + 4)));
+        list.setCellFactory(lv -> new ListCell<>() {
+            @Override
+            protected void updateItem(
+                    it.touchinformatica.xmleditor.service.SchemaCompletionService.Suggestion item,
+                    boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                } else {
+                    setText(item.detail() == null || item.detail().isBlank()
+                        ? item.text() : item.text() + "  —  " + item.detail());
+                }
+            }
+        });
+        list.getSelectionModel().selectFirst();
+
+        Popup popup = new Popup();
+        popup.setAutoHide(true);
+        popup.getContent().add(list);
+        completionPopup = popup;
+
+        Runnable apply = () -> {
+            var selected = list.getSelectionModel().getSelectedItem();
+            if (selected == null) return;
+            hideCompletionPopup();
+            editorPane.applyCompletion(ctx.replaceStart(), ctx.replaceEnd(), selected.text());
+            editorPane.getCodeArea().requestFocus();
+        };
+        list.setOnMouseClicked(e -> {
+            if (e.getClickCount() == 1) apply.run();
+        });
+        list.setOnKeyPressed(e -> {
+            if (e.getCode() == KeyCode.ENTER) {
+                apply.run();
+                e.consume();
+            }
+        });
+
+        popup.show(window, position.getX(), position.getY() + 4);
+        list.requestFocus();
+    }
+
+    private void hideCompletionPopup() {
+        if (completionPopup != null) {
+            completionPopup.hide();
+            completionPopup = null;
+        }
     }
 
     // ──────────────────────────────────────────────

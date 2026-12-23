@@ -425,13 +425,14 @@ public class MainStage {
         MenuItem miSostituisci = menuItem(I18n.t("menu.edit.replace"), "Ctrl+H",      () -> withActive(s -> s.getController().toggleReplace()));
         MenuItem miMatchTag = menuItem(I18n.t("menu.edit.matchingTag"), "Ctrl+Shift+M", () -> withActive(s -> s.getController().selectMatchingTag()));
         MenuItem miFormatSel = menuItem(I18n.t("menu.edit.formatSelection"), "Ctrl+Shift+F", () -> withActive(s -> s.getController().formatSelection()));
+        MenuItem miComplete = menuItem(I18n.t("menu.edit.complete"), "Ctrl+Space", () -> withActive(s -> s.getController().requestCompletion()));
 
         Menu menuModifica = new Menu(I18n.t("menu.edit"));
         menuModifica.getItems().addAll(
             miUndo, miRedo, new SeparatorMenuItem(),
             miTaglia, miCopia, miIncolla, new SeparatorMenuItem(),
             miSelTutto, new SeparatorMenuItem(),
-            miCerca, miSostituisci, miVaiRiga, miMatchTag, miFormatSel
+            miCerca, miSostituisci, miVaiRiga, miMatchTag, miFormatSel, miComplete
         );
 
         // ── Visualizza ──
@@ -702,6 +703,7 @@ public class MainStage {
         acc.put(new KeyCodeCombination(KeyCode.H, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().toggleReplace()));
         acc.put(new KeyCodeCombination(KeyCode.M, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN), () -> withActive(s -> s.getController().selectMatchingTag()));
         acc.put(new KeyCodeCombination(KeyCode.F, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN), () -> withActive(s -> s.getController().formatSelection()));
+        acc.put(new KeyCodeCombination(KeyCode.SPACE, KeyCombination.CONTROL_DOWN), () -> withActive(s -> s.getController().requestCompletion()));
         acc.put(new KeyCodeCombination(KeyCode.P, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN), () -> withActive(s -> s.getController().minify()));
         acc.put(new KeyCodeCombination(KeyCode.EQUALS, KeyCombination.CONTROL_DOWN),                        () -> applyZoom(1.0));
         acc.put(new KeyCodeCombination(KeyCode.ADD, KeyCombination.CONTROL_DOWN),                           () -> applyZoom(1.0));
