@@ -179,6 +179,7 @@ Each tab is an independent session with its own editor, tree, log and document s
 | Pretty Print | Ctrl+P |
 | Minify | Ctrl+Shift+P |
 | Validate (XSD/DTD/RELAX NG) | Ctrl+E |
+| Explore XSD schema | Ctrl+Shift+X |
 | Set XSD folder | XML menu |
 | Load a single schema | XML menu |
 | XSD folder info | XML menu |
@@ -278,6 +279,19 @@ Problems panel; a broken grammar is reported as a schema problem. The CLI
 local imports/includes and showing `xs:documentation` where present.
 
 **XML tools** (XML menu, all results open in a new tab or a dedicated dialog):
+- **Explore XSD schema** — browse the current `.xsd` file including unsaved edits,
+  the active schema, or a file selected from disk. Search the tree by name,
+  type or constraint; Enter advances to the next match. Select a declaration
+  for its attributes, follow a reference to its definition and use ← to return.
+  Expand restrictions to see allowed values, patterns and limits. The viewer
+  follows relative includes, imports and redefinitions within the main file’s
+  directory tree. It lists unavailable dependencies without downloading them.
+  Limits: 5 MB per file, 10 MB total, 50 files, 30,000 nodes, 128 levels;
+  DOCTYPE is disabled.
+- **Validation guidance** — the Problems panel explains common XSD errors,
+  including missing attributes, unexpected elements, invalid values and
+  unresolved references. Hover over a problem for the original diagnostic.
+  Manual validation also keeps the technical message in the log.
 - **XML table view** — select the path to use as rows. Attributes appear as
   `@id`, nested fields as `info/title` and repeated fields as `price[2]`.
   Double-click an existing cell to edit it; Enter commits, Esc cancels.

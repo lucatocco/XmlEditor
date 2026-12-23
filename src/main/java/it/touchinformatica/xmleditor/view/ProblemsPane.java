@@ -1,6 +1,8 @@
 package it.touchinformatica.xmleditor.view;
 
 import it.touchinformatica.xmleditor.service.XmlService;
+import it.touchinformatica.xmleditor.service.ValidationAdvice;
+import javafx.scene.control.Tooltip;
 import it.touchinformatica.xmleditor.util.I18n;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
@@ -37,6 +39,7 @@ public class ProblemsPane extends VBox {
                 super.updateItem(item, empty);
                 if (empty || item == null) {
                     setText(null);
+                    setTooltip(null);
                 } else {
                     XmlService.ValidationError e = item.error();
                     String symbol = switch (e.severity()) {
@@ -48,7 +51,11 @@ public class ProblemsPane extends VBox {
                         ? item.schemaName() + (e.line() > 0 ? ":" + e.line() : "")
                         : I18n.t("log.validationError", severityLabel(e.severity()),
                             e.line(), e.column(), "").trim();
-                    setText(symbol + " " + where + "  " + e.message());
+                    setText(symbol + " " + where + "  " + ValidationAdvice.summary(e.message()));
+                    var tooltip = new Tooltip(ValidationAdvice.details(e.message()));
+                    tooltip.setWrapText(true);
+                    tooltip.setMaxWidth(620);
+                    setTooltip(tooltip);
                 }
             }
         });

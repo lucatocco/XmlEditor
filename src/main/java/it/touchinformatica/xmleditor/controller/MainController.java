@@ -9,6 +9,8 @@ import it.touchinformatica.xmleditor.service.SchemaCatalog;
 import it.touchinformatica.xmleditor.service.InvoiceService;
 import it.touchinformatica.xmleditor.service.InvoicePdf;
 import it.touchinformatica.xmleditor.service.XmlTable;
+import it.touchinformatica.xmleditor.service.ValidationAdvice;
+import it.touchinformatica.xmleditor.service.SchemaExplorer;
 import it.touchinformatica.xmleditor.service.XmlConversionService;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
@@ -1273,6 +1275,41 @@ public class MainController {
         dialog.show();
     }
 
+    public void exploreSchema() {
+        Path current = getCurrentPath();
+        boolean editing = isXsd(current);
+        Path schema = editing ? current : pendingXsdPath != null ? pendingXsdPath : currentXsdPath;
+        if (!isXsd(schema)) {
+            FileChooser chooser = new FileChooser();
+            chooser.setTitle(I18n.t("explorer.title"));
+            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(I18n.t("filter.xsd"), "*.xsd", "*.XSD"));
+            xsdFolderMgr.getXsdFolder().filter(Files::isDirectory).ifPresent(p -> chooser.setInitialDirectory(p.toFile()));
+            File file = chooser.showOpenDialog(owner());
+            if (file == null) return;
+            schema = file.toPath();
+        }
+        Path source = schema;
+        String buffer = editing ? editorPane.getText() : null;
+        long token = openGeneration.get();
+        Thread.ofVirtual().start(() -> {
+            try {
+                var model = new SchemaExplorer(source, buffer);
+                Platform.runLater(() -> {
+                    if (!disposed && token == openGeneration.get()) new SchemaWindow(owner(), model);
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    if (!disposed && token == openGeneration.get())
+                        logPane.log(I18n.t("log.openError", ex.getMessage()), "error");
+                });
+            }
+        });
+    }
+
+    private static boolean isXsd(Path path) {
+        return path != null && path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".xsd");
+    }
+
     public void generateSampleFromXsd() {
         Path schema = pendingXsdPath != null ? pendingXsdPath : currentXsdPath;
         if (schema == null) {
@@ -2415,7 +2452,7 @@ public class MainController {
                     result.errors().forEach(err ->
                         logPane.log(I18n.t("log.validationError",
                             severityLabel(err.severity()),
-                            err.line(), err.column(), err.message()),
+                            err.line(), err.column(), ValidationAdvice.details(err.message())),
                             err.severity() == XmlService.Severity.WARNING ? "warn" : "error")
                     );
                     result.errors().stream()
@@ -2544,8 +2581,8 @@ public class MainController {
         String level = I18n.t(err.fatal() ? "error.error" : "error.warning");
         return err.line() > 0
             ? I18n.t("log.schemaProblem", level, err.schemaFile(),
-                String.valueOf(err.line()), String.valueOf(err.column()), err.message())
-            : I18n.t("log.schemaProblemNoPos", level, err.schemaFile(), err.message());
+                String.valueOf(err.line()), String.valueOf(err.column()), ValidationAdvice.details(err.message()))
+            : I18n.t("log.schemaProblemNoPos", level, err.schemaFile(), ValidationAdvice.details(err.message()));
     }
 
     /**
