@@ -2,6 +2,7 @@ package it.touchinformatica.xmleditor.cli;
 
 import it.touchinformatica.xmleditor.service.BatchValidationService;
 import it.touchinformatica.xmleditor.service.OperationCancelledException;
+import it.touchinformatica.xmleditor.service.RemoteSchemaService;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
 import it.touchinformatica.xmleditor.service.XsltService;
@@ -39,7 +40,7 @@ public final class CliRunner {
 
         Usage:
           xmleditor --help | --version
-          xmleditor validate (--schema <xsd> | --xsd-folder <dir>) <file.xml>...
+          xmleditor validate (--schema <xsd-or-url> | --xsd-folder <dir>) <file.xml>...
           xmleditor batch-validate --xsd-folder <dir> <folder>
           xmleditor format [--in-place] <file.xml>...
           xmleditor minify [--in-place] <file.xml>...
@@ -105,10 +106,24 @@ public final class CliRunner {
 
     private static int validate(String[] args, PrintStream out, PrintStream err) throws Exception {
         ParsedArgs parsed = parse(args);
-        Path schema = optionPath(parsed, "schema");
+        String schemaOption = parsed.options().getOrDefault("schema", List.of())
+            .stream().findFirst().orElse(null);
+        java.net.URI remoteSchema = null;
+        Path schema = null;
+        if (schemaOption != null
+                && (schemaOption.toLowerCase(java.util.Locale.ROOT).startsWith("http://")
+                    || schemaOption.toLowerCase(java.util.Locale.ROOT).startsWith("https://"))) {
+            try {
+                remoteSchema = java.net.URI.create(schemaOption);
+            } catch (IllegalArgumentException e) {
+                throw new UsageException("Invalid schema URL: " + schemaOption);
+            }
+        } else if (schemaOption != null) {
+            schema = Path.of(schemaOption);
+        }
         Path xsdFolder = optionPath(parsed, "xsd-folder");
-        if (schema == null && xsdFolder == null) {
-            throw new UsageException("validate requires --schema <xsd> or --xsd-folder <dir>");
+        if (schema == null && remoteSchema == null && xsdFolder == null) {
+            throw new UsageException("validate requires --schema <xsd-or-url> or --xsd-folder <dir>");
         }
         if (parsed.files().isEmpty()) {
             throw new UsageException("validate requires at least one XML file");
@@ -116,10 +131,39 @@ public final class CliRunner {
         XsdFolderManager folderManager = xsdFolder == null ? null : folderManager(xsdFolder, err);
         if (xsdFolder != null && folderManager == null) return 2;
 
+        // Schema remoto: scaricato UNA volta (con gli import) e riusato per
+        // tutti i file; un fallimento di download vale per tutti.
+        Path localRemoteSchema = null;
+        Exception remoteFailure = null;
+        if (remoteSchema != null) {
+            try {
+                localRemoteSchema = new RemoteSchemaService().resolve(remoteSchema).mainFile();
+            } catch (Exception e) {
+                remoteFailure = e;
+            }
+        }
+
         BatchValidationService service = new BatchValidationService(new XmlService());
         boolean allOk = true;
         for (String name : parsed.files()) {
             Path file = Path.of(name);
+            if (remoteSchema != null) {
+                if (remoteFailure != null) {
+                    out.println("SCHEMA_INVALID\t" + file + "\t" + remoteSchema
+                        + "\tRemote schema download failed: " + remoteFailure.getMessage());
+                    allOk = false;
+                    continue;
+                }
+                var result = new XmlService().validate(file, localRemoteSchema);
+                String status = result.valid() ? "VALID"
+                    : result.schemaBroken() ? "SCHEMA_INVALID" : "INVALID";
+                var first = result.errors().stream().findFirst();
+                out.println(status + "\t" + file + "\t" + remoteSchema
+                    + first.map(e -> "\t" + (e.line() > 0 ? "Line " + e.line() + ": " : "")
+                        + e.message()).orElse(""));
+                if (!result.valid()) allOk = false;
+                continue;
+            }
             BatchValidationService.Result result = schema != null
                 ? service.validateOne(file, schema)
                 : service.validateOne(file, folderManager);

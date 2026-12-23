@@ -47,6 +47,25 @@ class MainControllerTest {
     }
 
     @Test
+    @DisplayName("estrae l’URL remoto dalla schemaLocation del documento")
+    void extractsRemoteSchemaLocation() {
+        String paired = "<p:FatturaElettronica xmlns:p=\"urn:x\" "
+            + "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
+            + "xsi:schemaLocation=\"http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2 "
+            + "https://example.org/schemas/FatturaElettronica.xsd\">";
+        assertEquals("https://example.org/schemas/FatturaElettronica.xsd",
+            MainController.extractRemoteSchemaLocation(paired));
+
+        String noNs = "<root noNamespaceSchemaLocation=\"https://example.org/a.xsd\"/>";
+        assertEquals("https://example.org/a.xsd",
+            MainController.extractRemoteSchemaLocation(noNs));
+
+        assertNull(MainController.extractRemoteSchemaLocation(
+            "<root xsi:schemaLocation=\"urn:x local.xsd\"/>"));
+        assertNull(MainController.extractRemoteSchemaLocation("<root/>"));
+    }
+
+    @Test
     @DisplayName("il salvataggio atomico segue il symlink e conserva i permessi")
     void atomicSavePreservesSymlinkAndPermissions(@TempDir Path dir) throws Exception {
         Path target = Files.writeString(dir.resolve("target.xml"), "old");

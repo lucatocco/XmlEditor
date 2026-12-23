@@ -471,6 +471,7 @@ public class MainStage {
         MenuItem miSortAttrs  = menuItem(I18n.t("menu.xml.sortAttributes"), null, () -> withActive(s -> s.getController().sortAttributes()));
         MenuItem miXsdFolder  = menuItem(I18n.t("menu.xml.setXsdFolder"), null, () -> withActive(s -> s.getController().setXsdFolder()));
         MenuItem miXsd        = menuItem(I18n.t("menu.xml.loadXsd"), null, () -> withActive(s -> s.getController().loadXsd()));
+        MenuItem miLoadUrl    = menuItem(I18n.t("menu.xml.loadFromUrl"), null, () -> withActive(s -> s.getController().loadSchemaFromUrl()));
         MenuItem miValida     = menuItem(I18n.t("menu.xml.validate"), "Ctrl+E",  () -> withActive(s -> s.getController().validate()));
         MenuItem miXsdInfo    = menuItem(I18n.t("menu.xml.xsdFolderInfo"), null, this::showXsdFolderInfo);
         MenuItem miXPath      = menuItem(I18n.t("menu.xml.xPath"), null, () -> withActive(s -> s.getController().showXPathDialog()));
@@ -497,7 +498,7 @@ public class MainStage {
             new SeparatorMenuItem(),
             miXsdFolder, miXsdInfo,
             new SeparatorMenuItem(),
-            miXsd, miValida, miBatch,
+            miXsd, miLoadUrl, miValida, miBatch,
             new SeparatorMenuItem(),
             miXPath, miXslt, miDiff, miDiffFolder, miSearchFiles, miSample, miInfer,
             new SeparatorMenuItem(),

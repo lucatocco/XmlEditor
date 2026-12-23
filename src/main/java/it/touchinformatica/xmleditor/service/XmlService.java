@@ -1030,6 +1030,50 @@ public class XmlService {
         };
     }
 
+    /** Valida contro uno schema remoto: lo scarica (con gli import) nella cache locale e poi delega. */
+    public ValidationResult validate(String xmlText, URI schemaUri)
+            throws OperationCancelledException {
+        return validate(xmlText, schemaUri, RemoteSchemaService.defaultCacheDir());
+    }
+
+    public ValidationResult validate(String xmlText, URI schemaUri, Path cacheDir)
+            throws OperationCancelledException {
+        try {
+            Path local = new RemoteSchemaService().resolve(schemaUri, cacheDir).mainFile();
+            return validate(xmlText, local);
+        } catch (OperationCancelledException e) {
+            throw e;
+        } catch (Exception e) {
+            return remoteSchemaFailure(schemaUri, e);
+        }
+    }
+
+    /** Come sopra, ma leggendo il documento XML da file in streaming. */
+    public ValidationResult validate(Path xmlPath, URI schemaUri)
+            throws OperationCancelledException {
+        return validate(xmlPath, schemaUri, RemoteSchemaService.defaultCacheDir());
+    }
+
+    public ValidationResult validate(Path xmlPath, URI schemaUri, Path cacheDir)
+            throws OperationCancelledException {
+        try {
+            Path local = new RemoteSchemaService().resolve(schemaUri, cacheDir).mainFile();
+            return validate(xmlPath, local);
+        } catch (OperationCancelledException e) {
+            throw e;
+        } catch (Exception e) {
+            return remoteSchemaFailure(schemaUri, e);
+        }
+    }
+
+    private static ValidationResult remoteSchemaFailure(URI schemaUri, Exception e) {
+        String where = schemaUri.getHost() != null
+            ? schemaUri.getHost() + (schemaUri.getPath() == null ? "" : schemaUri.getPath())
+            : schemaUri.toString();
+        return new ValidationResult(false, List.of(new ValidationError(0, 0,
+            "Remote schema download failed: " + e.getMessage(), Severity.FATAL, where)));
+    }
+
     private ValidationResult validateXsdFromPath(Path xmlPath, Path xsdPath) {
         CompiledSchema compiled = compileSchemaCached(xsdPath, xsdNameOf(xsdPath));
         if (compiled.schema() == null) {

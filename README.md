@@ -212,6 +212,20 @@ so imported schemas in subfolders stay discoverable. Remote imports (`http…`) 
 skipped with a warning, and a failed copy never blocks validation — the file you
 selected is used as-is in that case.
 
+**Remote schemas** — if no local schema matches and the document's
+`xsi:schemaLocation` (or `noNamespaceSchemaLocation`) points at an
+`http(s)` URL, pressing validate (Ctrl+E) offers to download it:
+**XML → Load Schema from URL…** does the same on demand for any URL you
+type. The schema and every `xs:import`/`xs:include` it reaches are
+downloaded into `~/.xmleditor/remote-schemas/` (10 MB and 50 files max,
+15 s timeouts, only `http`/`https`) and validation then runs against the
+local copy, so the JAXP parser itself never fetches remote grammars.
+Note that in `schemaLocation` the namespace and the location are separate
+tokens: a FatturaPA namespace such as
+`http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2` is an
+identifier, not a downloadable schema — the download offer appears only
+when the actual location token is an `http(s)` URL.
+
 **Other grammars** — a manually loaded `.dtd` validates with a validating
 parser restricted to that local file (plus its local includes), and
 `.rng`/`.rnc` validate via Jing (RELAX NG). Errors land in the same
@@ -260,6 +274,7 @@ draft under `~/.xmleditor/drafts` that can be restored after a crash.
 ```bash
 xmleditor --help
 xmleditor validate --schema invoice.xsd invoice.xml
+xmleditor validate --schema https://example.org/schemas/invoice.xsd invoice.xml
 xmleditor validate --xsd-folder schemas batch.xml
 xmleditor batch-validate --xsd-folder schemas ./documents
 xmleditor format [--in-place] file.xml

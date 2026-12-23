@@ -4,6 +4,7 @@ import it.touchinformatica.xmleditor.model.XmlDocument;
 import it.touchinformatica.xmleditor.service.BatchValidationService;
 import it.touchinformatica.xmleditor.service.FileSearchService;
 import it.touchinformatica.xmleditor.service.OperationCancelledException;
+import it.touchinformatica.xmleditor.service.RemoteSchemaService;
 import it.touchinformatica.xmleditor.service.XmlConversionService;
 import it.touchinformatica.xmleditor.service.XmlDiffService;
 import it.touchinformatica.xmleditor.service.XmlService;
@@ -48,6 +49,7 @@ import org.xml.sax.SAXParseException;
 import org.xml.sax.helpers.DefaultHandler;
 
 import java.io.*;
+import java.net.URI;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -2231,19 +2233,28 @@ public class MainController {
                 List<Path> available = xsdFolderMgr.listAvailableSchemas();
                 if (available.isEmpty()) {
                     logPane.log(I18n.t("log.xsdFolderEmpty"), "warn");
-                    return;
+                } else {
+                    xsdToUse = showXsdPickerDialog(available, detectDocumentRoot(editorPane.getText()));
+                    if (xsdToUse == null) return; // annullato dall'utente
                 }
-                xsdToUse = showXsdPickerDialog(available, detectDocumentRoot(editorPane.getText()));
-                if (xsdToUse == null) return; // annullato dall'utente
             }
         }
 
         if (xsdToUse == null) {
+            String remoteUrl = extractRemoteSchemaLocation(editorPane.getText());
+            if (remoteUrl != null && confirmRemoteSchemaDownload(remoteUrl)) {
+                downloadRemoteSchemaThenValidate(remoteUrl);
+                return;
+            }
             logPane.log(I18n.t("log.noSchema"), "warn");
             return;
         }
 
-        final Path finalXsd = xsdToUse;
+        continueValidation(xsdToUse);
+    }
+
+    private void continueValidation(Path schemaToUse) {
+        final Path finalXsd = schemaToUse;
         currentXsdPath = finalXsd;   // ricordala: il picker non deve riapparire a ogni Ctrl+E
         String content = editorPane.getText();
         statusBar.setStatus(I18n.t("log.validating", finalXsd.getFileName()));
@@ -2301,6 +2312,129 @@ public class MainController {
                 }
             });
         });
+    }
+
+    private boolean confirmRemoteSchemaDownload(String url) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.initOwner(owner());
+        alert.setTitle(I18n.t("dialog.remoteSchema.title"));
+        alert.setHeaderText(I18n.t("dialog.remoteSchema.header", url));
+        alert.setContentText(I18n.t("dialog.remoteSchema.content"));
+        ButtonType btnDownload = new ButtonType(
+            I18n.t("dialog.remoteSchema.download"), ButtonBar.ButtonData.OK_DONE);
+        alert.getButtonTypes().setAll(btnDownload,
+            new ButtonType(I18n.t("dialog.cancel"), ButtonBar.ButtonData.CANCEL_CLOSE));
+        return alert.showAndWait().filter(b -> b == btnDownload).isPresent();
+    }
+
+    /** Scarica lo schema remoto richiesto dal documento e poi lo valida. */
+    private void downloadRemoteSchemaThenValidate(String url) {
+        downloadRemoteSchema(url, local -> {
+            currentXsdPath = local;
+            continueValidation(local);
+        });
+    }
+
+    /** Carica uno schema da URL http/https digitato dall’utente (menu XML). */
+    public void loadSchemaFromUrl() {
+        TextInputDialog dialog = new TextInputDialog();
+        dialog.initOwner(owner());
+        dialog.setTitle(I18n.t("dialog.remoteSchema.title"));
+        dialog.setHeaderText(I18n.t("dialog.remoteSchema.urlPrompt"));
+        var entered = dialog.showAndWait();
+        if (entered.isEmpty() || entered.get().isBlank()) return;
+        downloadRemoteSchema(entered.get().trim(), this::installXsd);
+    }
+
+    /** Download in cache locale (annullabile) dello schema remoto, poi `onSuccess` sul thread FX. */
+    private void downloadRemoteSchema(String url, Consumer<Path> onSuccess) {
+        URI uri;
+        try {
+            uri = parseHttpUri(url);
+        } catch (IllegalArgumentException e) {
+            logPane.log(I18n.t("log.remoteSchemaFailed", e.getMessage()), "error");
+            return;
+        }
+        AtomicBoolean cancel = beginOperation();
+        statusBar.setStatus(I18n.t("log.remoteSchemaDownloading", uri.getHost()));
+        Thread.ofVirtual().start(() -> {
+            try {
+                var resolved = new RemoteSchemaService()
+                    .resolve(uri, RemoteSchemaService.defaultCacheDir(), cancel::get);
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.remoteSchemaLoaded",
+                        resolved.downloadedFiles()), "ok");
+                    onSuccess.accept(resolved.mainFile());
+                });
+            } catch (OperationCancelledException e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.operationCancelled"), "warn");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    if (disposed) return;
+                    logPane.log(I18n.t("log.remoteSchemaFailed", e.getMessage()), "error");
+                    statusBar.setStatus(I18n.t("status.ready"));
+                });
+            } finally {
+                endOperation(cancel);
+            }
+        });
+    }
+
+    private static URI parseHttpUri(String value) {
+        URI uri = URI.create(value);
+        String scheme = uri.getScheme();
+        if (scheme == null || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                || uri.getHost() == null) {
+            throw new IllegalArgumentException("Only http/https URLs are supported: " + value);
+        }
+        return uri.normalize();
+    }
+
+    private static boolean isHttpUrl(String token) {
+        try {
+            parseHttpUri(token);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** URL http(s) di location in `xsi:schemaLocation`/`noNamespaceSchemaLocation` della testata, o null. */
+    static String extractRemoteSchemaLocation(String xmlContent) {
+        if (xmlContent == null || xmlContent.isBlank()) return null;
+        String head = xmlContent.length() > 8192 ? xmlContent.substring(0, 8192) : xmlContent;
+
+        var m1 = java.util.regex.Pattern.compile(
+            "noNamespaceSchemaLocation\\s*=\\s*[\"']([^\"']+)[\"']").matcher(head);
+        if (m1.find()) {
+            String token = m1.group(1).trim();
+            if (isHttpUrl(token)) return token;
+        }
+        var m2 = java.util.regex.Pattern.compile(
+            "(?:xsi:)?schemaLocation\\s*=\\s*[\"']([^\"']+)[\"']").matcher(head);
+        if (m2.find()) {
+            // schemaLocation è una sequenza di coppie (namespace, location):
+            // la location è il token di indice dispari; il namespace (spesso
+            // esso stesso un URL http, es. FatturaPA) NON va scaricato.
+            String[] tokens = m2.group(1).trim().split("\\s+");
+            for (int i = 1; i < tokens.length; i += 2) {
+                if (isHttpUrl(tokens[i])) return tokens[i];
+            }
+            // Forma degenera (location senza namespace): accetta un URL
+            // http(s) che finisce in .xsd (eventuale query esclusa).
+            for (String token : tokens) {
+                String path = token.split("[?#]", 2)[0];
+                if (isHttpUrl(token) && path.toLowerCase(java.util.Locale.ROOT).endsWith(".xsd")) {
+                    return token;
+                }
+            }
+        }
+        return null;
     }
 
     private static String severityLabel(XmlService.Severity severity) {

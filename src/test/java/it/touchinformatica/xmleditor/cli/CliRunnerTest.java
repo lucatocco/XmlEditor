@@ -4,11 +4,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import it.touchinformatica.xmleditor.testsupport.LocalHttpServer;
+
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -130,6 +133,28 @@ class CliRunnerTest {
 
         assertEquals(0, result.code(), result.err());
         assertTrue(result.out().contains("<out>Hello</out>"), result.out());
+    }
+
+    @Test
+    @DisplayName("validate accetta --schema come URL http(s)")
+    void validateWithRemoteSchemaUrl(@TempDir Path dir) throws Exception {
+        String schema = Files.readString(writeSchema(dir));
+        LocalHttpServer server = new LocalHttpServer(Map.of("/nota.xsd", schema));
+        String previous = System.getProperty("xmleditor.remoteSchemaCache");
+        System.setProperty("xmleditor.remoteSchemaCache", dir.resolve("cache").toString());
+        try {
+            Path ok = Files.writeString(dir.resolve("ok.xml"), "<nota><testo>x</testo></nota>");
+            String url = server.url("/nota.xsd");
+
+            var result = run("validate", "--schema", url, ok.toString());
+
+            assertEquals(0, result.code(), result.err() + result.out());
+            assertTrue(result.out().contains("VALID"), result.out());
+        } finally {
+            server.close();
+            if (previous == null) System.clearProperty("xmleditor.remoteSchemaCache");
+            else System.setProperty("xmleditor.remoteSchemaCache", previous);
+        }
     }
 
     @Test
