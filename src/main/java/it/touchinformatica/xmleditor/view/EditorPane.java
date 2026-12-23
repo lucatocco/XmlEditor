@@ -1,6 +1,11 @@
 package it.touchinformatica.xmleditor.view;
 
 import it.touchinformatica.xmleditor.util.XmlSyntaxHighlighter;
+import it.touchinformatica.xmleditor.util.I18n;
+import javafx.scene.control.TextInputDialog;
+import javafx.scene.control.Alert;
+import javafx.scene.input.MouseEvent;
+import org.fxmisc.richtext.model.TwoDimensional.Bias;
 import javafx.application.Platform;
 import javafx.geometry.Point2D;
 import javafx.scene.input.KeyEvent;
@@ -32,6 +37,7 @@ import java.util.regex.Pattern;
 public class EditorPane extends StackPane {
 
     private final CodeArea codeArea;
+    private final MultiCursor cursors;
     private final BooleanProperty modified    = new SimpleBooleanProperty(false);
     private final StringProperty encoding     = new SimpleStringProperty("UTF-8");
     private final StringProperty lineEnding   = new SimpleStringProperty("LF");
@@ -39,6 +45,7 @@ public class EditorPane extends StackPane {
     /** Il file aperto aveva un BOM: resta fuori dal testo, torna al salvataggio. */
     private boolean bom;
     private boolean disposed;
+    private boolean mayHaveFolds;
     private Consumer<CompletionContext> completionCallback;
     private final Runnable stopHighlighting;
 
@@ -49,7 +56,18 @@ public class EditorPane extends StackPane {
 
     public EditorPane() {
         this.codeArea = new CodeArea();
-        codeArea.setParagraphGraphicFactory(LineNumberFactory.get(codeArea));
+        cursors = new MultiCursor(codeArea);
+        var numbers = LineNumberFactory.get(codeArea);
+        codeArea.setParagraphGraphicFactory(line -> {
+            var number = numbers.apply(line);
+            number.addEventFilter(MouseEvent.MOUSE_CLICKED, e -> {
+                if (e.getClickCount() == 2 && e.isStillSincePress()) {
+                    toggleFold(line);
+                    e.consume();
+                }
+            });
+            return number;
+        });
         codeArea.getStyleClass().add("xml-code-area");
         applyFontSize();
         this.stopHighlighting = XmlSyntaxHighlighter.bind(codeArea, EditorPane::findMatchingTagRanges);
@@ -73,6 +91,8 @@ public class EditorPane extends StackPane {
     /** Imposta testo senza segnare come modificato, resetta undo history */
     public void setText(String text) {
         runOnFx(() -> {
+            cursors.clear();
+            mayHaveFolds = false;
             suppressModified = true;
             try {
                 codeArea.clear();
@@ -104,11 +124,11 @@ public class EditorPane extends StackPane {
 
     // ── Operazioni Modifica ────────────────────────
 
-    public void undo()      { codeArea.undo(); }
-    public void redo()      { codeArea.redo(); }
-    public void cut()       { codeArea.cut(); }
-    public void copy()      { codeArea.copy(); }
-    public void paste()     { codeArea.paste(); }
+    public void undo()      { cursors.clear(); codeArea.undo(); }
+    public void redo()      { cursors.clear(); codeArea.redo(); }
+    public void cut()       { if (!cursors.copy(true)) codeArea.cut(); }
+    public void copy()      { if (!cursors.copy(false)) codeArea.copy(); }
+    public void paste()     { if (!cursors.paste()) codeArea.paste(); }
     public void selectAll() { codeArea.selectAll(); }
     public int getSelectionStart() { return codeArea.getSelection().getStart(); }
     public int getSelectionEnd() { return codeArea.getSelection().getEnd(); }
@@ -130,12 +150,115 @@ public class EditorPane extends StackPane {
     public boolean canUndo(){ return codeArea.getUndoManager().isUndoAvailable(); }
     public boolean canRedo(){ return codeArea.getUndoManager().isRedoAvailable(); }
 
+    public void selectOccurrences() {
+        if (!hasSelection()) codeArea.selectWord();
+        String selection = getSelectedText();
+        if (selection.isEmpty()) return;
+        unfoldAll();
+        if (!cursors.occurrences(selection)) warn("edit.limit");
+    }
+
+    private void warn(String key) {
+        Alert alert = new Alert(Alert.AlertType.WARNING, I18n.t(key));
+        alert.initOwner(getScene().getWindow());
+        alert.setHeaderText(null);
+        alert.showAndWait();
+    }
+
+    public void editLines(int direction) {
+        unfoldAll();
+        var edit = EditorEdits.lines(getText(), getSelectionStart(), getSelectionEnd(), direction);
+        if (edit == null) return;
+        codeArea.replaceText(edit.from(), edit.to(), edit.value());
+        codeArea.selectRange(edit.start(), edit.end());
+        codeArea.requestFollowCaret();
+    }
+
+    public void toggleComment() {
+        cursors.clear();
+        int start = getSelectionStart(), end = getSelectionEnd();
+        String text = getText();
+        if (start == end) {
+            start = text.lastIndexOf('\n', start - 1) + 1;
+            end = EditorEdits.lineEnd(text, end);
+        }
+        String replacement = EditorEdits.comment(text.substring(start, end));
+        if (replacement == null) warn("edit.invalidComment");
+        else replaceRange(start, end, replacement);
+    }
+
+    public void renameTag() {
+        cursors.clear();
+        String text = getText();
+        var tag = EditorEdits.element(text, codeArea.getCaretPosition(), false);
+        if (tag == null) { warn("edit.noTag"); return; }
+        var dialog = new TextInputDialog(tag.name());
+        dialog.initOwner(getScene().getWindow());
+        dialog.setTitle(I18n.t("edit.rename"));
+        dialog.setHeaderText("<" + tag.name() + ">");
+        dialog.showAndWait().ifPresent(name -> {
+            if (name.equals(tag.name()) || !text.equals(getText())) return;
+            if (!EditorEdits.validName(name)) { warn("edit.invalidName"); return; }
+            var changes = codeArea.createMultiChange();
+            if (tag.close() >= 0)
+                changes.replaceTextAbsolutely(tag.close() + 2, tag.close() + 2 + tag.name().length(), name);
+            changes.replaceTextAbsolutely(tag.open() + 1, tag.open() + 1 + tag.name().length(), name);
+            changes.commit();
+            codeArea.selectRange(tag.open() + 1, tag.open() + 1 + name.length());
+            codeArea.requestFollowCaret();
+        });
+    }
+
+    public void toggleFold() { toggleFold(codeArea.getCurrentParagraph()); }
+
+    private void toggleFold(int line) {
+        cursors.clear();
+        if (line + 1 < getLineCount() && codeArea.isFolded(line + 1)) {
+            codeArea.unfoldParagraphs(line);
+            return;
+        }
+        int offset = codeArea.getAbsolutePosition(line, 0);
+        var tag = EditorEdits.element(getText(), offset, true);
+        if (tag == null) return;
+        int first = paragraph(tag.open()), last = paragraph(tag.close());
+        if (last > first) {
+            mayHaveFolds = true;
+            codeArea.foldParagraphs(first, last);
+        }
+    }
+
+    private int paragraph(int offset) {
+        return codeArea.offsetToPosition(offset, Bias.Forward).getMajor();
+    }
+
+    void reveal(int offset) {
+        cursors.clear();
+        int line = paragraph(offset);
+        while (line > 0 && codeArea.isFolded(line)) {
+            int first = line;
+            while (first > 0 && codeArea.isFolded(first)) first--;
+            if (first == 0 && codeArea.isFolded(0)) break;
+            codeArea.unfoldParagraphs(first);
+        }
+    }
+
+    public void unfoldAll() {
+        cursors.clear();
+        if (!mayHaveFolds) return;
+        int anchor = codeArea.getAnchor(), caret = codeArea.getCaretPosition();
+        for (int i = 1; i < getLineCount(); i++)
+            while (codeArea.isFolded(i)) codeArea.unfoldParagraphs(i - 1);
+        codeArea.selectRange(anchor, caret);
+        mayHaveFolds = false;
+    }
+
     // ── Navigazione ────────────────────────────────
 
     /** Porta il cursore all’offset assoluto indicato e lo segue con la vista. */
     public void goToOffset(int offset) {
         runOnFx(() -> {
             int target = Math.max(0, Math.min(offset, codeArea.getLength()));
+            reveal(target);
             codeArea.moveTo(target);
             codeArea.requestFollowCaret();
         });
@@ -145,6 +268,7 @@ public class EditorPane extends StackPane {
         runOnFx(() -> {
             int target = Math.max(0, line - 1);
             if (target < getLineCount()) {
+                reveal(codeArea.getAbsolutePosition(target, 0));
                 codeArea.moveTo(target, 0);
                 codeArea.requestFollowCaret();
             }
@@ -170,6 +294,7 @@ public class EditorPane extends StackPane {
             int start = Math.max(0, tagStartAt(line, column));
             if (start > end) start = end;
 
+            reveal(start);
             codeArea.selectRange(start, end);
             codeArea.requestFollowCaret();
         });
@@ -405,7 +530,7 @@ public class EditorPane extends StackPane {
 
     private void installCompletionTriggers() {
         codeArea.addEventFilter(KeyEvent.KEY_TYPED, e -> {
-            if (disposed || completionCallback == null) return;
+            if (disposed || e.isConsumed() || cursors.active() || completionCallback == null) return;
             String ch = e.getCharacter();
             if (ch == null || ch.length() != 1) return;
             char c = ch.charAt(0);
@@ -469,7 +594,7 @@ public class EditorPane extends StackPane {
 
     private void installAutoCloseTags() {
         codeArea.addEventFilter(KeyEvent.KEY_TYPED, e -> {
-            if (disposed || !">".equals(e.getCharacter())) return;
+            if (disposed || e.isConsumed() || cursors.active() || !">".equals(e.getCharacter())) return;
             int caret = codeArea.getCaretPosition();
             int from = Math.max(0, caret - 512);
             String tag = incompleteStartTag(codeArea.getText(from, caret));
@@ -499,7 +624,7 @@ public class EditorPane extends StackPane {
 
     // ── Scansione coppie di tag ───────────────────────
 
-    private record TagInfo(String name, int end, boolean selfClosing, boolean endTag) {}
+    record TagInfo(String name, int end, boolean selfClosing, boolean endTag) {}
 
     /** Intervallo [inizio, fine) dell’elemento che inizia in `tagStart`, o null se malformato. */
     static int[] findElementRange(String text, int tagStart) {
@@ -571,7 +696,7 @@ public class EditorPane extends StackPane {
         return null;
     }
 
-    private static TagInfo parseTag(String text, int lt) {
+    static TagInfo parseTag(String text, int lt) {
         if (lt < 0 || lt >= text.length() || text.charAt(lt) != '<') return null;
         int i = lt + 1;
         boolean endTag = false;
@@ -605,7 +730,7 @@ public class EditorPane extends StackPane {
     }
 
     /** Se in `i` inizia un commento/CDATA/PI/DOCTYPE lo salta e restituisce la fine. */
-    private static int skipMarkup(String text, int i) {
+    static int skipMarkup(String text, int i) {
         if (text.startsWith("<!--", i)) {
             int end = text.indexOf("-->", i + 4);
             return end < 0 ? text.length() : end + 3;
@@ -619,8 +744,19 @@ public class EditorPane extends StackPane {
             return end < 0 ? text.length() : end + 2;
         }
         if (text.startsWith("<!", i)) {
-            int end = text.indexOf('>', i + 2);
-            return end < 0 ? text.length() : end + 1;
+            int depth = 0;
+            char quote = 0;
+            for (int j = i + 2; j < text.length(); j++) {
+                char c = text.charAt(j);
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
+                } else if (c == '\'' || c == '"') quote = c;
+                else if (text.startsWith("<!--", j)) j = skipMarkup(text, j) - 1;
+                else if (c == '[') depth++;
+                else if (c == ']' && depth > 0) depth--;
+                else if (c == '>' && depth == 0) return j + 1;
+            }
+            return text.length();
         }
         return i;
     }
@@ -798,6 +934,7 @@ public class EditorPane extends StackPane {
 
     /** Libera il thread del syntax highlighting. Da chiamare alla chiusura del tab. */
     public void dispose() {
+        cursors.clear();
         disposed = true;
         completionCallback = null;
         if (stopHighlighting != null) stopHighlighting.run();

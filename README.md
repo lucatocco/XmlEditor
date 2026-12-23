@@ -134,6 +134,15 @@ Each tab is an independent session with its own editor, tree, log and document s
 | Format selection | Ctrl+Shift+F |
 | Schema completion (elements/attributes/values) | Ctrl+Space |
 | Go to line | Ctrl+G |
+| Find a menu command | Ctrl+Shift+K |
+| Duplicate current line or selected lines | Ctrl+D |
+| Move lines up / down | Alt+↑ / Alt+↓ |
+| Comment / uncomment selection or line | Ctrl+/ |
+| Rename paired or self-closing tag (caret inside tag) | F2 |
+| Fold / expand multiline element | Ctrl+Shift+[ or double-click the line number |
+| Expand all | Ctrl+Shift+] |
+| Add / remove an extra caret | Alt+click |
+| Select matching occurrences of selection or word | Ctrl+Shift+L |
 
 ### Settings
 - **Language** — Settings → Language switches the whole interface between
@@ -291,6 +300,13 @@ local imports/includes and showing `xs:documentation` where present.
   are configurable; headers are sanitised into valid element names).
 - **Minify** (Ctrl+Shift+P) — the inverse of pretty print, preserving mixed
   content, CDATA and `xml:space="preserve"`.
+
+With multiple carets, typing, pasting, deleting and inserting line breaks affect
+all positions as a single undoable edit. Copy joins selections with newlines.
+Esc, navigation or a regular click returns to one caret. Up to 256 carets are
+supported; use Replace All for larger sets. Folding only hides paragraphs:
+saving, validation and search still use the full XML. Click the + in the
+margin to reopen a folded element.
 
 Typing a `>` after a start tag inserts the matching closing tag; the tree's
 context menu copies a node's XPath or XML subtree, jumps to the next element

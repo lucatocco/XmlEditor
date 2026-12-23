@@ -432,7 +432,16 @@ public class MainStage {
             miUndo, miRedo, new SeparatorMenuItem(),
             miTaglia, miCopia, miIncolla, new SeparatorMenuItem(),
             miSelTutto, new SeparatorMenuItem(),
-            miCerca, miSostituisci, miVaiRiga, miMatchTag, miFormatSel, miComplete
+            miCerca, miSostituisci, miVaiRiga, miMatchTag, miFormatSel, miComplete,
+            new SeparatorMenuItem(),
+            menuItem(I18n.t("edit.duplicate"), "Ctrl+D", () -> withActive(s -> s.getEditorPane().editLines(0))),
+            menuItem(I18n.t("edit.up"), "Alt+Up", () -> withActive(s -> s.getEditorPane().editLines(-1))),
+            menuItem(I18n.t("edit.down"), "Alt+Down", () -> withActive(s -> s.getEditorPane().editLines(1))),
+            menuItem(I18n.t("edit.comment"), "Ctrl+Slash", () -> withActive(s -> s.getEditorPane().toggleComment())),
+            menuItem(I18n.t("edit.rename"), "F2", () -> withActive(s -> s.getEditorPane().renameTag())),
+            menuItem(I18n.t("edit.occurrences"), "Ctrl+Shift+L", () -> withActive(s -> s.getEditorPane().selectOccurrences())),
+            menuItem(I18n.t("edit.fold"), "Ctrl+Shift+Open Bracket", () -> withActive(s -> s.getEditorPane().toggleFold())),
+            menuItem(I18n.t("edit.expand"), "Ctrl+Shift+Close Bracket", () -> withActive(s -> s.getEditorPane().unfoldAll()))
         );
 
         // ── Visualizza ──
@@ -515,7 +524,48 @@ public class MainStage {
 
         refreshRecentMenu(recentMgr.getRecentFiles());
         updateXsdFolderStatus();
-        return new MenuBar(menuFile, menuModifica, menuVisualizza, menuXml, buildSettingsMenu(), menuAiuto);
+        MenuBar bar = new MenuBar(menuFile, menuModifica, menuVisualizza, menuXml, buildSettingsMenu(), menuAiuto);
+        menuModifica.getItems().addFirst(menuItem(I18n.t("edit.palette"), "Ctrl+Shift+K", () -> palette(bar)));
+        return bar;
+    }
+
+    private void palette(MenuBar bar) {
+        Dialog<MenuItem> dialog = new Dialog<>();
+        dialog.initOwner(stage);
+        dialog.setTitle(I18n.t("edit.palette"));
+        var field = new TextField();
+        var results = new ListView<MenuItem>();
+        var commands = bar.getMenus().stream().flatMap(menu -> menu.getItems().stream())
+            .filter(item -> item.getOnAction() != null && item.isVisible() && !item.isDisable()
+                && !(item instanceof CheckMenuItem) && !I18n.t("edit.palette").equals(item.getText())).toList();
+        results.setCellFactory(list -> new ListCell<>() {
+            @Override protected void updateItem(MenuItem item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty ? null : item.getParentMenu().getText() + "  ›  " + item.getText()
+                    + (item.getAccelerator() == null ? "" : "    " + item.getAccelerator().getDisplayText()));
+            }
+        });
+        Runnable filter = () -> {
+            String term = field.getText().strip().toLowerCase(java.util.Locale.ROOT);
+            results.getItems().setAll(commands.stream().filter(item ->
+                item.getText().toLowerCase(java.util.Locale.ROOT).contains(term)).toList());
+            results.getSelectionModel().selectFirst();
+        };
+        field.textProperty().addListener((o, a, b) -> filter.run());
+        filter.run();
+        field.setOnKeyPressed(e -> {
+            if (e.getCode() == KeyCode.DOWN) { results.requestFocus(); e.consume(); }
+        });
+        var pane = dialog.getDialogPane();
+        pane.setContent(new VBox(8, field, results));
+        pane.setPrefWidth(530);
+        pane.getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+        dialog.setResultConverter(button -> button == ButtonType.OK ? results.getSelectionModel().getSelectedItem() : null);
+        results.setOnMouseClicked(e -> {
+            if (e.getClickCount() == 2) ((Button) pane.lookupButton(ButtonType.OK)).fire();
+        });
+        dialog.setOnShown(e -> field.requestFocus());
+        dialog.showAndWait().ifPresent(MenuItem::fire);
     }
 
     // ──────────────────────────────────────────────

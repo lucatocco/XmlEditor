@@ -258,6 +258,7 @@ public class SearchBar extends VBox {
         if (pos > area.getLength()) { refreshIfStale(); return; }
         int len = idx < occurrenceLengths.size() ? occurrenceLengths.get(idx) : lastQuery.length();
         int end = Math.min(pos + len, area.getLength());
+        editorPane.reveal(pos);
         area.selectRange(pos, end);
         area.requestFollowCaret();
         countLabel.setText((idx + 1) + "/" + occurrences.size());
