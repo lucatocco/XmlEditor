@@ -125,7 +125,7 @@ $jpackageArgs = @(
     "--description", "Editor XML professionale con syntax highlighting e validazione XSD",
     "--input",       $inputDir,
     "--main-jar",    $JAR_NAME,
-    "--main-class",  "it.touchinformatica.xmleditor.MainApp",
+    "--main-class",  "it.touchinformatica.xmleditor.LauncherMain",
     "--module-path", "$TARGET_DIR\javafx-libs",
     "--add-modules", "javafx.controls,java.net.http,jdk.crypto.ec",
     "--java-options", "-Dfile.encoding=UTF-8",

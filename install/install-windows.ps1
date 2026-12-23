@@ -102,7 +102,7 @@ start "" javaw -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 ^
     --add-opens=javafx.graphics/com.sun.glass.ui=ALL-UNNAMED ^
     --add-opens=javafx.base/com.sun.javafx.runtime=ALL-UNNAMED ^
     -cp "%INSTALL_DIR%$JAR_NAME!CP_EXTRA!" ^
-    it.touchinformatica.xmleditor.MainApp %*
+    it.touchinformatica.xmleditor.LauncherMain %*
 "@
 Set-Content -Path "$INSTALL_DIR\xmleditor.bat" -Value $launcher -Encoding ASCII
 Write-Success "Launcher creato"

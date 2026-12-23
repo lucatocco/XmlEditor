@@ -82,6 +82,13 @@ source (JDK 21 + Maven):
 Maintainers can build both Linux archives locally with
 `./install/build-user-package.sh` (no fakeroot needed).
 
+**macOS** — download the `.dmg` from the release and drag XML Editor into
+Applications. The DMG is not code-signed, so Gatekeeper asks for confirmation
+the first time (*Open Anyway* in Privacy & Security settings). The same
+executable also works headless on every platform (`--help`/`--version`,
+`validate`, `format`, `diff`, `xslt`, …) — see the command-line section in
+the XML tools list above.
+
 Everything goes under `~/.local` following the XDG conventions: the application in
 `~/.local/share/xmleditor`, a `xmleditor` command in `~/.local/bin`, and a menu entry
 in `~/.local/share/applications`. The archive carries its own Java runtime, so nothing
@@ -321,6 +328,7 @@ XmlEditor/
     ├── java/
     │   ├── module-info.java
     │   └── it/touchinformatica/xmleditor/
+    │       ├── LauncherMain.java            ← entry point (GUI or headless CLI)
     │       ├── MainApp.java
     │       ├── model/XmlDocument.java
     │       ├── service/XmlService.java          ← pretty print + XSD validation (JDK only)

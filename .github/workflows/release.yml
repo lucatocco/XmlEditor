@@ -62,13 +62,15 @@ jobs:
           # Il bundle utente senza root deve essere sempre fra gli asset della Release
           [ -n "$(ls dist/*-linux-x64-user.tar.gz 2>/dev/null)" ] \
             || { echo "::error::Bundle utente Linux (*-user.tar.gz) mancante"; exit 1; }
+          [ -n "$(ls dist/*.dmg 2>/dev/null)" ] \
+            || { echo "::error::DMG macOS mancante"; exit 1; }
 
           # Se la release esiste già (re-run del workflow) si aggiornano gli allegati
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "Release $GITHUB_REF_NAME già presente: aggiorno gli installer"
-            gh release upload "$GITHUB_REF_NAME" dist/*.msi dist/*.deb dist/*.tar.gz --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/*.msi dist/*.deb dist/*.tar.gz dist/*.dmg --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/*.msi dist/*.deb dist/*.tar.gz \
+            gh release create "$GITHUB_REF_NAME" dist/*.msi dist/*.deb dist/*.tar.gz dist/*.dmg \
               --title "XML Editor $GITHUB_REF_NAME" \
               --generate-notes
           fi

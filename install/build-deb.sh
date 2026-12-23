@@ -65,7 +65,7 @@ jpackage \
     --description  "XML file editor with syntax highlighting and XSD validation" \
     --input        "$INPUT" \
     --main-jar     "XmlEditor-${VERSION}.jar" \
-    --main-class   it.touchinformatica.xmleditor.MainApp \
+    --main-class   it.touchinformatica.xmleditor.LauncherMain \
     --module-path  target/javafx-libs \
     --add-modules  javafx.controls,java.net.http,jdk.crypto.ec \
     --java-options "-Dfile.encoding=UTF-8" \

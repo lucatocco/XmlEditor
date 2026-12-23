@@ -113,7 +113,7 @@ jobs:
             --description  "Editor XML con syntax highlighting e validazione XSD" `
             --input        $inputDir `
             --main-jar     $jarName `
-            --main-class   it.touchinformatica.xmleditor.MainApp `
+            --main-class   it.touchinformatica.xmleditor.LauncherMain `
             --module-path  "target\javafx-libs" `
             --add-modules  "${env:JAVA_MODULES}" `
             --java-options "-Dfile.encoding=UTF-8" `
@@ -195,7 +195,7 @@ jobs:
             --description  "XML file editor with syntax highlighting and XSD validation" \
             --input        "$INPUT" \
             --main-jar     "XmlEditor-${VERSION}.jar" \
-            --main-class   it.touchinformatica.xmleditor.MainApp \
+            --main-class   it.touchinformatica.xmleditor.LauncherMain \
             --module-path  target/javafx-libs \
             --add-modules  "$JAVA_MODULES" \
             --java-options "-Dfile.encoding=UTF-8" \
@@ -306,7 +306,7 @@ jobs:
             --app-version  "$VERSION" \
             --input        target/jpackage-input \
             --main-jar     "XmlEditor-${VERSION}.jar" \
-            --main-class   it.touchinformatica.xmleditor.MainApp \
+            --main-class   it.touchinformatica.xmleditor.LauncherMain \
             --module-path  target/javafx-libs \
             --add-modules  "$JAVA_MODULES" \
             --java-options "-Dfile.encoding=UTF-8" \
@@ -330,6 +330,19 @@ jobs:
           tar -czf "$OUT/${BUNDLE_NAME}-user.tar.gz" -C target/user-bundle "$BUNDLE_NAME"
           echo "Bundle utente: $(du -h "$OUT/${BUNDLE_NAME}-user.tar.gz" | cut -f1)"
 
+      - name: Smoke test del binario pacchettizzato (CLI headless)
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's|^[[:space:]]*<version>\(.*\)</version>.*|\1|p' pom.xml | head -1)
+          OUT=$(target/app-image/XmlEditor/bin/XmlEditor --version)
+          echo "$OUT"
+          case "$OUT" in
+            *"XML Editor $VERSION"*) ;;
+            *) echo "::error::Smoke test fallito: output inatteso '$OUT'"; exit 1 ;;
+          esac
+          target/app-image/XmlEditor/bin/XmlEditor --help >/dev/null
+          echo "✔ binario pacchettizzato: --version e --help funzionano senza display"
+
       - name: Upload DEB e archivio
         uses: actions/upload-artifact@v4
         with:
@@ -337,4 +350,66 @@ jobs:
           path: |
             target/installer/*.deb
             target/installer/*.tar.gz
+          retention-days: 30
+
+  # ──────────────────────────────────────────────
+  # MACOS — DMG (non firmato: Gatekeeper chiede conferma all’apertura)
+  # ──────────────────────────────────────────────
+  mac:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Maven
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('pom.xml') }}
+
+      - name: Maven build e test (profilo mac)
+        run: mvn clean package -q -P mac
+
+      - name: Build DMG con jpackage
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's|^[[:space:]]*<version>\(.*\)</version>.*|\1|p' pom.xml | head -1)
+          [ -n "$VERSION" ] || { echo "::error::Versione non leggibile da pom.xml"; exit 1; }
+
+          INPUT=target/jpackage-input
+          OUT=target/installer
+          mkdir -p "$INPUT" "$OUT"
+          cp "target/XmlEditor-${VERSION}.jar" "$INPUT/"
+
+          jpackage \
+            --type         dmg \
+            --name         "XML Editor" \
+            --app-version  "$VERSION" \
+            --vendor       "Touch Informatica S.r.l.s." \
+            --description  "XML file editor with syntax highlighting and XSD validation" \
+            --input        "$INPUT" \
+            --main-jar     "XmlEditor-${VERSION}.jar" \
+            --main-class   it.touchinformatica.xmleditor.LauncherMain \
+            --module-path  target/javafx-libs \
+            --add-modules  "$JAVA_MODULES" \
+            --java-options "-Dfile.encoding=UTF-8" \
+            --icon         install/xmleditor.icns \
+            --mac-package-name "xmleditor" \
+            --dest         "$OUT"
+
+          DMG=$(ls "$OUT"/*.dmg | head -1)
+          echo "DMG generato: $(basename "$DMG") ($(du -h "$DMG" | cut -f1))"
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: XML-Editor-MAC
+          path: target/installer/*.dmg
           retention-days: 30

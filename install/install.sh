@@ -130,7 +130,7 @@ exec java \
     --add-opens=javafx.graphics/com.sun.glass.ui=ALL-UNNAMED \
     --add-opens=javafx.base/com.sun.javafx.runtime=ALL-UNNAMED \
     -cp "/opt/xmleditor/xmleditor.jar${CP_EXTRA}" \
-    it.touchinformatica.xmleditor.MainApp "$@"
+    it.touchinformatica.xmleditor.LauncherMain "$@"
 LAUNCHER
 chmod +x "$BIN_LINK"
 success "Script di avvio creato"

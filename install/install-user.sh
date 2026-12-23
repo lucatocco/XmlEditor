@@ -67,7 +67,7 @@ if [ "$SOURCE" = "--build" ]; then
     info "Generazione dell'immagine applicativa…"
     jpackage --type app-image --name XmlEditor --app-version "$VERSION" \
         --input "$TMP/input" --main-jar "XmlEditor-${VERSION}.jar" \
-        --main-class it.touchinformatica.xmleditor.MainApp \
+        --main-class it.touchinformatica.xmleditor.LauncherMain \
         --module-path "$PROJECT_DIR/target/javafx-libs" \
         --add-modules javafx.controls,java.net.http,jdk.crypto.ec \
         --java-options "-Dfile.encoding=UTF-8" \
