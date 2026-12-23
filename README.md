@@ -275,8 +275,11 @@ I/O error — suitable for scripts and CI.
   a choice to reload or keep your version
 - **Huge one-line files** — lines over ~8K characters are broken between tags
   on open (with a warning in the log; saving keeps the inserted breaks), and
-  tree, draft autosave and live validation are disabled over 5 MB so a
-  minified 55 MB file stays editable instead of exhausting memory. Pretty
+  draft autosave and live validation are disabled over 5 MB so a
+  minified 55 MB file stays editable instead of exhausting memory. The
+  structure tree shows a partial preview (first nodes) for large files
+  instead of nothing, and a single unsplittable line over ~1M chars enables
+  word wrap with a warning. Pretty
   print over 5 MB is streamed (StAX) without building a DOM, so it works
   within a few hundred MB of heap instead of running out of memory. Large
   transforms run file-to-file via temporary files, compiled schemas are
@@ -392,7 +395,7 @@ The suite covers the logic that has actually broken documents in the past: prett
 print idempotency, whitespace handling for mixed content and CDATA, encoding of
 non-UTF-8 files, XSD schema lookup, and the translation catalogs — a key present in
 one language but missing in the other fails the build. Tests also run in CI before
-the MSI is built.
+the MSI is built, on both JDK 21 and JDK 25.
 
 ---
 

@@ -34,6 +34,43 @@ class TreePaneTest {
         assertNull(TreePane.filteredClone(root, "zzz"));
     }
 
+    private static int countNodes(TreeItem<TreePane.XmlNode> item) {
+        if (item == null) return 0;
+        int count = 1;
+        for (TreeItem<TreePane.XmlNode> child : item.getChildren()) count += countNodes(child);
+        return count;
+    }
+
+    @Test
+    @DisplayName("il parsing parziale si ferma al budget di nodi")
+    void partialParseStopsAtNodeBudget() throws Exception {
+        StringBuilder sb = new StringBuilder("<root>");
+        for (int i = 0; i < 100; i++) sb.append("<item>").append(i).append("</item>");
+        sb.append("</root>");
+        boolean[] partial = {false};
+
+        var root = TreePane.parseTree(sb.toString(), sb.length(), 10, partial);
+
+        assertNotNull(root);
+        assertTrue(partial[0], "deve segnalare l’anteprima parziale");
+        assertEquals(10, countNodes(root), "radice + 9 figli, poi stop al budget");
+    }
+
+    @Test
+    @DisplayName("il parsing parziale si ferma al budget di caratteri")
+    void partialParseStopsAtCharBudget() throws Exception {
+        StringBuilder sb = new StringBuilder("<root>");
+        for (int i = 0; i < 5000; i++) sb.append("<item>value-").append(i).append("</item>");
+        sb.append("</root>");
+        boolean[] partial = {false};
+
+        var root = TreePane.parseTree(sb.toString(), 500, Integer.MAX_VALUE, partial);
+
+        assertNotNull(root);
+        assertTrue(partial[0]);
+        assertTrue(countNodes(root) < 100, "solo i nodi nel prefisso letto");
+    }
+
     @Test
     @DisplayName("il filtro confronta anche gli attributi")
     void filteredCloneMatchesAttributes() {

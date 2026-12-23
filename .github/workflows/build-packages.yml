@@ -19,6 +19,34 @@ on:
 
 jobs:
   # ──────────────────────────────────────────────
+  # TEST — suite completa su più JDK (21 di build, 25 di sviluppo)
+  # ──────────────────────────────────────────────
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java-version: ['21', '25']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK ${{ matrix.java-version }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java-version }}
+
+      - name: Cache Maven
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-jdk${{ matrix.java-version }}-${{ hashFiles('pom.xml') }}
+
+      - name: Maven test (JDK ${{ matrix.java-version }})
+        run: mvn -q test
+
+  # ──────────────────────────────────────────────
   # WINDOWS — installer MSI
   # ──────────────────────────────────────────────
   msi:

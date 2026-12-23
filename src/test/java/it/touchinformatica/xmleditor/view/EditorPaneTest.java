@@ -139,6 +139,17 @@ class EditorPaneTest {
     }
 
     @Test
+    @DisplayName("rileva le righe enormi non spezzabili")
+    void detectsHugeLines() {
+        String huge = "<root><data>" + "A".repeat(EditorPane.HUGE_LINE_CHARS + 10) + "</data></root>";
+        assertTrue(EditorPane.hasHugeLine(huge));
+        assertTrue(EditorPane.longestLineLength(huge) > EditorPane.HUGE_LINE_CHARS);
+
+        assertFalse(EditorPane.hasHugeLine("<root><a>1</a>\n<b>2</b></root>"));
+        assertEquals(3, EditorPane.longestLineLength("a\nabc\nxy"));
+    }
+
+    @Test
     @DisplayName("sotto la soglia il testo resta intatto")
     void leavesShortLinesUntouched() {
         String xml = "<root><a>x</a></root>";

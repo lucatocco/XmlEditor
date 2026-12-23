@@ -497,6 +497,7 @@ public class MainController {
                 String content = EditorPane.hasLongLine(normalized)
                     ? EditorPane.splitLongLines(normalized) : normalized;
                 final boolean longLinesSplit = !content.equals(normalized);
+                final boolean hugeLine = EditorPane.hasHugeLine(content);
                 Platform.runLater(() -> {
                     if (disposed || token != openGeneration.get()) return;
                     if (!editorPane.getText().equals(baseline)) {
@@ -519,6 +520,10 @@ public class MainController {
                     logPane.log(I18n.t("log.loaded", path, size, used.name(), le), "ok");
                     if (note != null) logPane.log(note, "warn");
                     if (longLinesSplit) logPane.log(I18n.t("log.longLinesSplit"), "warn");
+                    if (hugeLine) {
+                        editorPane.setWordWrap(true);
+                        logPane.log(I18n.t("log.hugeLineWarning"), "warn");
+                    }
                     recentMgr.add(path);
                     refreshRecentMenu.accept(recentMgr.getRecentFiles());
                     rebuildTree(content);
@@ -2588,8 +2593,9 @@ public class MainController {
 
     private void rebuildTree(String xmlText) {
         if (xmlText.length() > MAX_LIVE_TREE_CHARS) {
-            treePane.clear();
-            logPane.log(I18n.t("log.treeTooLarge"), "warn");
+            treePane.rebuildPartialFrom(xmlText,
+                () -> logPane.log(I18n.t("log.treeUnavailable"), "warn"),
+                () -> logPane.log(I18n.t("log.treePartial"), "warn"));
             return;
         }
         treePane.rebuildFrom(xmlText,

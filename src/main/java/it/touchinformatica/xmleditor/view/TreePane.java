@@ -8,6 +8,7 @@ import javafx.scene.layout.VBox;
 import org.xml.sax.Attributes;
 import org.xml.sax.InputSource;
 import org.xml.sax.Locator;
+import org.xml.sax.SAXException;
 import org.xml.sax.helpers.DefaultHandler;
 
 import javax.xml.parsers.SAXParser;
@@ -71,20 +72,34 @@ public class TreePane extends VBox {
     // REBUILD VIA SAX (con numeri di riga)
     // ──────────────────────────────────────────────
 
+    /** Limiti dell’anteprima parziale per documenti oltre la soglia live. */
+    public static final int PARTIAL_MAX_CHARS = 5_000_000;
+    public static final int PARTIAL_MAX_NODES = 5_000;
+
     public void rebuildFrom(String xmlText, Runnable onError) {
+        rebuildInternal(xmlText, false, onError, null);
+    }
+
+    /** Come `rebuildFrom`, ma si ferma a un budget di caratteri/nodi e mostra ciò che ha letto. */
+    public void rebuildPartialFrom(String xmlText, Runnable onError, Runnable onPartial) {
+        rebuildInternal(xmlText, true, onError, onPartial);
+    }
+
+    private void rebuildInternal(String xmlText, boolean partialMode,
+                                 Runnable onError, Runnable onPartial) {
         long gen = rebuildGeneration.incrementAndGet();
         Thread.ofVirtual().start(() -> {
+            boolean[] partial = {false};
             try {
-                SAXParser parser = SecureXmlParsing.newSecureSAXParser();
-                TreeBuilderHandler handler = new TreeBuilderHandler();
-                // StringReader e non byte UTF-8: così la dichiarazione
-                // <?xml encoding="…"?> non fa re-interpretare gli accentati
-                parser.parse(new InputSource(new StringReader(xmlText)), handler);
-                TreeItem<XmlNode> root = handler.getRoot();
+                TreeItem<XmlNode> root = parseTree(xmlText,
+                    partialMode ? PARTIAL_MAX_CHARS : xmlText.length(),
+                    partialMode ? PARTIAL_MAX_NODES : Integer.MAX_VALUE,
+                    partial);
                 Platform.runLater(() -> {
                     if (gen != rebuildGeneration.get()) return;
                     fullRoot = root;
                     applyFilter();
+                    if (partial[0] && onPartial != null) onPartial.run();
                 });
             } catch (Exception e) {
                 if (onError != null) Platform.runLater(() -> {
@@ -92,6 +107,37 @@ public class TreePane extends VBox {
                 });
             }
         });
+    }
+
+    /**
+     * Parsing sincrono dell’albero. Con `maxNodes`/`maxChars` finiti si ferma
+     * al budget e imposta `partialOut[0]` (anche se l’input troncato fa fallire
+     * il parser a metà documento: la radice costruita fin lì è comunque utile).
+     */
+    static TreeItem<XmlNode> parseTree(String xmlText, int maxChars, int maxNodes,
+                                       boolean[] partialOut) throws Exception {
+        String input = xmlText.length() > maxChars
+            ? xmlText.substring(0, maxChars) : xmlText;
+        if (input.length() < xmlText.length() && partialOut != null) partialOut[0] = true;
+
+        SAXParser parser = SecureXmlParsing.newSecureSAXParser();
+        TreeBuilderHandler handler = new TreeBuilderHandler(maxNodes);
+        try {
+            // StringReader e non byte UTF-8: così la dichiarazione
+            // <?xml encoding="…"?> non fa re-interpretare gli accentati
+            parser.parse(new InputSource(new StringReader(input)), handler);
+        } catch (TreeBuilderHandler.StopParsing stop) {
+            if (partialOut != null) partialOut[0] = true;
+        } catch (Exception e) {
+            if (partialOut != null && (partialOut[0] || input.length() < xmlText.length())
+                    && handler.getRoot() != null) {
+                partialOut[0] = true;
+            } else {
+                throw e;
+            }
+        }
+        if (handler.isPartial() && partialOut != null) partialOut[0] = true;
+        return handler.getRoot();
     }
 
     public void clear() {
@@ -270,6 +316,25 @@ public class TreePane extends VBox {
 
     private static class TreeBuilderHandler extends DefaultHandler {
 
+        /** Segnale di stop al raggiungimento del budget di nodi (anteprima parziale). */
+        static class StopParsing extends SAXException { }
+
+        private final int nodeBudget;
+        private int addedNodes;
+        private boolean partial;
+
+        TreeBuilderHandler() {
+            this(Integer.MAX_VALUE);
+        }
+
+        TreeBuilderHandler(int nodeBudget) {
+            this.nodeBudget = nodeBudget;
+        }
+
+        boolean isPartial() {
+            return partial;
+        }
+
         private Locator locator;
         private final Deque<TreeItem<XmlNode>> stack = new ArrayDeque<>();
         private TreeItem<XmlNode> root;
@@ -281,9 +346,14 @@ public class TreePane extends VBox {
         }
 
         @Override
-        public void startElement(String uri, String localName, String qName, Attributes atts) {
+        public void startElement(String uri, String localName, String qName, Attributes atts)
+                throws SAXException {
             depth++;
             if (depth > MAX_DEPTH) return;
+            if (addedNodes >= nodeBudget) {
+                partial = true;
+                throw new StopParsing();
+            }
 
             int line   = locator != null ? locator.getLineNumber()   : 0;
             int column = locator != null ? locator.getColumnNumber() : 0;
@@ -294,10 +364,12 @@ public class TreePane extends VBox {
 
             if (stack.isEmpty()) {
                 root = item;
+                addedNodes++;
             } else {
                 TreeItem<XmlNode> parent = stack.peek();
                 if (parent.getChildren().size() < MAX_CHILDREN) {
                     parent.getChildren().add(item);
+                    addedNodes++;
                 }
             }
             stack.push(item);

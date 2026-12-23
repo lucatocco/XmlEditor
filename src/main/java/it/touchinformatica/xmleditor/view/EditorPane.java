@@ -634,6 +634,27 @@ public class EditorPane extends StackPane {
     /** Oltre questa lunghezza una riga dell’editor diventa ingestibile per il layout. */
     static final int LONG_LINE_LIMIT = 8192;
 
+    /** Oltre questa lunghezza una singola riga resta problematica anche dopo lo spezzamento tra tag. */
+    public static final int HUGE_LINE_CHARS = 1_000_000;
+
+    public static int longestLineLength(String text) {
+        int longest = 0;
+        int line = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n') {
+                longest = Math.max(longest, line);
+                line = 0;
+            } else {
+                line++;
+            }
+        }
+        return Math.max(longest, line);
+    }
+
+    public static boolean hasHugeLine(String text) {
+        return longestLineLength(text) > HUGE_LINE_CHARS;
+    }
+
     public static boolean hasLongLine(String text) {
         int line = 0;
         for (int i = 0; i < text.length(); i++) {
