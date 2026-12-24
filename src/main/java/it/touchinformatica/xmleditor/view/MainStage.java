@@ -20,12 +20,16 @@ import javafx.scene.input.KeyCombination;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.stage.DirectoryChooser;
 import javafx.event.Event;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -55,6 +59,23 @@ public class MainStage {
     private BorderPane root;        // serve per rifare menu e toolbar al cambio lingua
     private boolean darkTheme = PREFS.getBoolean(PREF_DARK_THEME, false);
     private boolean sessionRestoring;
+    private final RecentFilesManager projects = RecentFilesManager.projects();
+    private final WorkspacePane workspace = new WorkspacePane(this::openWorkspaceFile, this::closeFolder);
+    private final SplitPane workbench = new SplitPane();
+    private final Tab home = new Tab();
+    private CheckMenuItem miDark;
+    private final java.util.EnumMap<Panel, CheckMenuItem> panels = new java.util.EnumMap<>(Panel.class);
+
+    private enum Panel {
+        FILES("work.files", Icons.FOLDER, "Ctrl+B"),
+        TREE("panel.tree", Icons.TREE, "Ctrl+Shift+B"),
+        LOG("panel.log", Icons.LOG, "Ctrl+J"),
+        PROBLEMS("panel.problems", Icons.ISSUES, "Ctrl+Shift+J");
+        final String key, icon, shortcut;
+        Panel(String key, String icon, String shortcut) {
+            this.key = key; this.icon = icon; this.shortcut = shortcut;
+        }
+    }
 
     public MainStage(Stage stage) {
         this(stage, List.of(), null);
@@ -74,11 +95,17 @@ public class MainStage {
         this.tabPane       = new TabPane();
 
         tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.ALL_TABS);
+        tabPane.getStyleClass().add("documents");
+        home.setGraphic(Icons.of(Icons.HOME));
 
         // Un unico listener per la finestra: registrarne uno per ogni tab creato
         // ne lasciava in giro anche dopo la chiusura del tab.
         tabPane.getSelectionModel().selectedItemProperty().addListener((obs, old, sel) -> {
             if (sel == null) return;
+            if (sel == home) {
+                refreshHome();
+                statusBar.setStatus(I18n.t("status.ready"));
+            }
             updateWindowTitle(sel.getText());
             if (sel.getUserData() instanceof EditorSession s) {
                 if (miWrap != null) miWrap.setSelected(s.getEditorPane().isWordWrap());
@@ -86,20 +113,28 @@ public class MainStage {
             }
         });
 
-        // L'applicazione deve avere sempre almeno un tab: chiudendo l'ultimo con la
-        // "X" la barra restava vuota e Ctrl+Tab divideva per zero.
         tabPane.getTabs().addListener((javafx.collections.ListChangeListener<Tab>) change -> {
             while (change.next()) {
                 for (Tab removed : change.getRemoved()) {
                     if (removed.getUserData() instanceof EditorSession s) s.dispose();
                 }
             }
-            if (tabPane.getTabs().isEmpty()) Platform.runLater(this::newTab);
+            home.setClosable(tabPane.getTabs().size() > 1);
+            if (tabPane.getTabs().isEmpty()) Platform.runLater(() -> {
+                if (tabPane.getTabs().isEmpty()) showHome();
+            });
             saveSessionPaths();
         });
 
         buildScene();
         setupAccelerators();
+        String last = PREFS.get("workspace.folder", "");
+        if (!last.isEmpty() && Files.isDirectory(Path.of(last))) {
+            workspace.setFolder(Path.of(last));
+            setExplorerVisible(panels.get(Panel.FILES).isSelected());
+        } else {
+            panels.get(Panel.FILES).setSelected(false);
+        }
 
         List<Path> toOpen = initialFiles;
         if (toOpen.isEmpty()) {
@@ -107,7 +142,7 @@ public class MainStage {
             sessionRestoring = !toOpen.isEmpty();
         }
         if (toOpen.isEmpty()) {
-            newTab();
+            showHome();
         } else {
             for (Path p : toOpen) {
                 EditorSession s = newTab();
@@ -122,14 +157,161 @@ public class MainStage {
     // GESTIONE TAB
     // ──────────────────────────────────────────────
 
+    private void showHome() {
+        home.setText(I18n.t("work.home"));
+        if (!tabPane.getTabs().contains(home)) tabPane.getTabs().addFirst(home);
+        tabPane.getSelectionModel().select(home);
+    }
+
+    static void inheritTheme(javafx.stage.Window owner, Stage child) {
+        if (owner == null || owner.getScene() == null) return;
+        var source = owner.getScene().getStylesheets();
+        var target = child.getScene().getStylesheets();
+        javafx.beans.binding.Bindings.bindContent(target, source);
+        child.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDDEN,
+            e -> javafx.beans.binding.Bindings.unbindContent(target, source));
+    }
+
+    private void refreshHome() {
+        home.setText(I18n.t("work.home"));
+        home.setContent(new StartPage(this::newTab, this::openFile, this::chooseFolder,
+            projects.getRecentFiles(), recentMgr.getRecentFiles(), this::openFolder, this::openWorkspaceFile,
+            () -> { projects.clear(); refreshHome(); }));
+    }
+
+    private boolean selectOpen(Path path) {
+        Path target = path.toAbsolutePath().normalize();
+        for (Tab tab : tabPane.getTabs()) {
+            if (!(tab.getUserData() instanceof EditorSession session)) continue;
+            Path file = session.getController().sessionPath();
+            if (file != null && target.equals(file.toAbsolutePath().normalize())) {
+                tabPane.getSelectionModel().select(tab);
+                session.getEditorPane().getCodeArea().requestFocus();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void openWorkspaceFile(Path file) {
+        if (selectOpen(file)) return;
+        EditorSession session = activeSession();
+        if (session == null || session.getController().sessionPath() != null || session.isModified()
+                || !session.getEditorPane().getText().isEmpty()) session = newTab();
+        session.openPath(file);
+        saveSessionPaths();
+    }
+
+    private void chooseFolder() {
+        var picker = new DirectoryChooser();
+        picker.setTitle(I18n.t("work.open"));
+        if (workspace.folder() != null && Files.isDirectory(workspace.folder()))
+            picker.setInitialDirectory(workspace.folder().toFile());
+        File selected = picker.showDialog(stage);
+        if (selected != null) openFolder(selected.toPath());
+    }
+
+    void openFolder(Path path) {
+        Path folder;
+        try {
+            folder = path.toRealPath();
+            if (!Files.isDirectory(folder)) throw new java.io.IOException(path.toString());
+        } catch (java.io.IOException | SecurityException ex) {
+            statusBar.setStatus(I18n.t("log.openError", ex.getMessage()));
+            if (home.isSelected()) refreshHome();
+            return;
+        }
+        projects.add(folder);
+        PREFS.put("workspace.folder", folder.toString());
+        workspace.setFolder(folder);
+        setExplorerVisible(true);
+        if (home.isSelected()) refreshHome();
+    }
+
+    private void closeFolder() {
+        setExplorerVisible(false);
+        workspace.setFolder(null);
+        PREFS.remove("workspace.folder");
+    }
+
+    private void rememberWidth() {
+        if (workbench.getItems().contains(workspace) && workspace.getWidth() > 0)
+            PREFS.putDouble("workspace.width", workspace.getWidth());
+    }
+
+    private void setExplorerVisible(boolean visible) {
+        if (visible && !workbench.getItems().contains(workspace)) {
+            workbench.getItems().addFirst(workspace);
+            double desired = PREFS.getDouble("workspace.width", 260);
+            Runnable restore = () -> {
+                if (workbench.getWidth() > 0 && workbench.getItems().contains(workspace))
+                    workbench.setDividerPositions(Math.clamp(desired / workbench.getWidth(), .1, .6));
+            };
+            if (workbench.getWidth() > 0) restore.run();
+            else Platform.runLater(restore);
+        } else if (!visible) {
+            rememberWidth();
+            workbench.getItems().remove(workspace);
+        }
+        panels.get(Panel.FILES).setSelected(visible);
+        PREFS.putBoolean(Panel.FILES.key, visible);
+    }
+
+    private void changePanel(Panel panel, boolean selected) {
+        if (panel == Panel.FILES) {
+            if (selected && workspace.folder() == null) {
+                panels.get(panel).setSelected(false);
+                chooseFolder();
+            } else setExplorerVisible(selected);
+            return;
+        }
+        PREFS.putBoolean(panel.key, selected);
+        for (Tab tab : tabPane.getTabs())
+            if (tab.getUserData() instanceof EditorSession session) applyPanels(session);
+    }
+
+    private void applyPanels(EditorSession session) {
+        session.setPanels(panels.get(Panel.TREE).isSelected(), panels.get(Panel.LOG).isSelected(),
+            panels.get(Panel.PROBLEMS).isSelected());
+    }
+
+    private VBox activityBar() {
+        var start = toolBtn(Icons.HOME, "", this::showHome, I18n.t("work.home"));
+        var rail = new VBox(6, start);
+        rail.getStyleClass().add("activity-bar");
+        for (Panel panel : Panel.values()) {
+            var menu = panels.get(panel);
+            var button = new ToggleButton("", Icons.of(panel.icon));
+            button.setId(panel.name().toLowerCase(java.util.Locale.ROOT) + "-toggle");
+            button.setAccessibleText(menu.getText());
+            button.setTooltip(new Tooltip(menu.getText() + "  " + panel.shortcut));
+            button.selectedProperty().bindBidirectional(menu.selectedProperty());
+            button.setOnAction(e -> changePanel(panel, button.isSelected()));
+            if (panel != Panel.FILES) button.disableProperty().bind(home.selectedProperty());
+            rail.getChildren().add(button);
+        }
+        var spacer = new Region();
+        VBox.setVgrow(spacer, Priority.ALWAYS);
+        var theme = new ToggleButton("", Icons.of(Icons.THEME));
+        theme.setAccessibleText(miDark.getText());
+        theme.setTooltip(new Tooltip(miDark.getText()));
+        theme.selectedProperty().bindBidirectional(miDark.selectedProperty());
+        theme.setOnAction(e -> setDarkTheme(theme.isSelected()));
+        rail.getChildren().addAll(spacer, theme);
+        return rail;
+    }
+
     /** Crea un nuovo tab vuoto e lo seleziona */
     public EditorSession newTab() {
+        boolean replaceStart = tabPane.getTabs().size() == 1 && tabPane.getTabs().contains(home);
         EditorSession session = new EditorSession(
             xmlService, recentMgr, xsdFolderMgr, this::onFilesChanged, statusBar,
             this::openTextInNewTab, this::openFileAtLineInNewTab
         );
+        applyPanels(session);
         tabPane.getTabs().add(session.getTab());
         tabPane.getSelectionModel().select(session.getTab());
+        if (replaceStart) tabPane.getTabs().remove(home);
 
         // Il titolo del tab cambia con l'asterisco delle modifiche: questo listener
         // vive quanto il tab, quindi non serve rimuoverlo.
@@ -147,6 +329,7 @@ public class MainStage {
 
     private void onFilesChanged(List<Path> recents) {
         refreshRecentMenu(recents);
+        if (home.isSelected()) refreshHome();
         saveSessionPaths();
     }
 
@@ -154,8 +337,8 @@ public class MainStage {
         if (sessionRestoring) return;
         List<Path> open = new ArrayList<>();
         for (Tab tab : tabPane.getTabs()) {
-            if (tab.getUserData() instanceof EditorSession s && s.getCurrentPath() != null) {
-                open.add(s.getCurrentPath());
+            if (tab.getUserData() instanceof EditorSession s && s.getController().sessionPath() != null) {
+                open.add(s.getController().sessionPath());
             }
         }
         SessionManager.save(open);
@@ -191,6 +374,7 @@ public class MainStage {
 
     private void setDarkTheme(boolean enabled) {
         darkTheme = enabled;
+        miDark.setSelected(enabled);
         PREFS.putBoolean(PREF_DARK_THEME, enabled);
         var sheets = stage.getScene().getStylesheets();
         String darkUrl = getClass().getResource(DARK_CSS).toExternalForm();
@@ -233,8 +417,9 @@ public class MainStage {
      * ciascuno in un tab nuovo. Condivisa fra il selettore e il trascinamento.
      */
     private void openFiles(List<File> files) {
+        files.stream().filter(File::isDirectory).findFirst().ifPresent(f -> openFolder(f.toPath()));
         List<Path> paths = files.stream()
-            .filter(File::isFile)          // le cartelle trascinate si ignorano
+            .filter(File::isFile)
             .map(File::toPath)
             .toList();
         if (paths.isEmpty()) return;
@@ -244,17 +429,17 @@ public class MainStage {
                 // Se l'utente annulla il primo file non aprire a tradimento gli altri.
                 if (!openPathIntelligent(paths.get(i))) break;
             } else {
-                EditorSession s = newTab();
-                s.openPath(paths.get(i));
+                openWorkspaceFile(paths.get(i));
             }
         }
     }
 
     /** @return false se l'utente ha annullato l'apertura */
     private boolean openPathIntelligent(Path path) {
+        if (selectOpen(path)) return true;
         EditorSession current = getOrCreateActiveSession();
 
-        boolean isEmpty    = current.getEditorPane().getText().isBlank();
+        boolean isEmpty    = current.getController().sessionPath() == null && current.getEditorPane().getText().isEmpty();
         boolean isModified = current.isModified();
 
         if (!isEmpty && isModified) {
@@ -302,13 +487,13 @@ public class MainStage {
     /** Chiude il tab attivo (con conferma se modificato) */
     public void closeCurrentTab() {
         Tab selected = tabPane.getSelectionModel().getSelectedItem();
-        if (selected == null) return;
+        if (selected == null || !selected.isClosable()) return;
         Object ud = selected.getUserData();
         if (ud instanceof EditorSession s) {
             s.saveCurrentPosition();
             if (s.isModified() && !s.getController().confirmDiscardChanges()) return;
         }
-        tabPane.getTabs().remove(selected);   // il listener ricrea un tab se resta vuoto
+        tabPane.getTabs().remove(selected);
     }
 
     // ──────────────────────────────────────────────
@@ -330,7 +515,10 @@ public class MainStage {
 
         root = new BorderPane();
         root.setTop(new VBox(menuBar, toolBar));
-        root.setCenter(tabPane);
+        workbench.getItems().add(tabPane);
+        SplitPane.setResizableWithParent(workspace, false);
+        root.setLeft(activityBar());
+        root.setCenter(workbench);
         root.setBottom(statusBar);
 
         Scene scene = new Scene(root, 1400, 900);
@@ -343,6 +531,7 @@ public class MainStage {
         stage.setTitle("XmlEditor — Touch Informatica");
 
         stage.setOnCloseRequest(e -> {
+            rememberWidth();
             for (Tab tab : tabPane.getTabs()) {
                 Object ud = tab.getUserData();
                 if (ud instanceof EditorSession s) {
@@ -408,7 +597,10 @@ public class MainStage {
 
         Menu menuFile = new Menu(I18n.t("menu.file"));
         menuFile.getItems().addAll(
-            miNuovoTab, miNuovo, miApri, new SeparatorMenuItem(),
+            menuItem(I18n.t("work.home"), null, this::showHome),
+            miNuovoTab, miNuovo, miApri,
+            menuItem(I18n.t("work.open"), "Ctrl+Shift+O", this::chooseFolder),
+            menuItem(I18n.t("work.close"), null, this::closeFolder), new SeparatorMenuItem(),
             miSalva, miSalvaAs, new SeparatorMenuItem(),
             menuRecenti, new SeparatorMenuItem(),
             miChiudiTab, miEsci
@@ -471,6 +663,15 @@ public class MainStage {
         }
 
         Menu menuVisualizza = new Menu(I18n.t("menu.view"));
+        for (Panel panel : Panel.values()) {
+            var item = new CheckMenuItem(I18n.t(panel.key));
+            item.setAccelerator(KeyCombination.keyCombination(panel.shortcut));
+            item.setSelected(PREFS.getBoolean(panel.key, true));
+            item.setOnAction(e -> changePanel(panel, item.isSelected()));
+            panels.put(panel, item);
+            menuVisualizza.getItems().add(item);
+        }
+        menuVisualizza.getItems().add(new SeparatorMenuItem());
         menuVisualizza.getItems().addAll(miTabPrev, miTabNext, new SeparatorMenuItem(),
             miWrap, miLive, new SeparatorMenuItem(), miZoomIn, miZoomOut, miZoomReset,
             new SeparatorMenuItem(), menuEncoding);
@@ -658,7 +859,7 @@ public class MainStage {
         CheckMenuItem miAutoUpdate = new CheckMenuItem(I18n.t("menu.settings.autoUpdate"));
         miAutoUpdate.setSelected(UpdateChecker.isAutoCheckEnabled());
         miAutoUpdate.setOnAction(e -> UpdateChecker.setAutoCheckEnabled(miAutoUpdate.isSelected()));
-        CheckMenuItem miDark = new CheckMenuItem(I18n.t("menu.settings.darkTheme"));
+        miDark = new CheckMenuItem(I18n.t("menu.settings.darkTheme"));
         miDark.setSelected(darkTheme);
         miDark.setOnAction(e -> setDarkTheme(miDark.isSelected()));
 
@@ -677,6 +878,10 @@ public class MainStage {
         // Menu e toolbar si ricostruiscono da zero: è più semplice e sicuro che
         // rincorrere ogni etichetta, e la scena resta la stessa.
         root.setTop(new VBox(buildMenuBar(), buildToolBar()));
+        panels.get(Panel.FILES).setSelected(workbench.getItems().contains(workspace));
+        root.setLeft(activityBar());
+        workspace.applyLanguage();
+        refreshHome();
         setupAccelerators();
         statusBar.applyLanguage();
 
@@ -700,14 +905,16 @@ public class MainStage {
         ToolBar bar = new ToolBar(
             toolBtn(Icons.NEW_TAB, I18n.t("toolbar.newTab"), this::newTab, I18n.t("tooltip.newTab")),
             toolBtn(Icons.OPEN, I18n.t("toolbar.open"), this::openFile, I18n.t("tooltip.open")),
+            toolBtn(Icons.FOLDER, "", this::chooseFolder, I18n.t("work.open") + "  Ctrl+Shift+O"),
             toolBtn(Icons.SAVE, I18n.t("toolbar.save"), () -> withActive(s -> s.getController().saveFile()), I18n.t("tooltip.save")),
             new Separator(Orientation.VERTICAL),
-            toolBtn(Icons.UNDO, I18n.t("toolbar.undo"), () -> withActive(s -> s.getEditorPane().undo()), I18n.t("tooltip.undo")),
-            toolBtn(Icons.REDO, I18n.t("toolbar.redo"), () -> withActive(s -> s.getEditorPane().redo()), I18n.t("tooltip.redo")),
+            toolBtn(Icons.UNDO, "", () -> withActive(s -> s.getEditorPane().undo()), I18n.t("tooltip.undo")),
+            toolBtn(Icons.REDO, "", () -> withActive(s -> s.getEditorPane().redo()), I18n.t("tooltip.redo")),
             new Separator(Orientation.VERTICAL),
             toolBtn(Icons.FORMAT, I18n.t("toolbar.prettyPrint"), () -> withActive(s -> s.getController().prettyPrint()), I18n.t("tooltip.prettyPrint")),
-            toolBtn(Icons.SCHEMA, I18n.t("toolbar.loadXsd"), () -> withActive(s -> s.getController().loadXsd()), I18n.t("tooltip.loadXsd")),
+            toolBtn(Icons.SCHEMA, "", () -> withActive(s -> s.getController().loadXsd()), I18n.t("filechooser.loadXsd")),
             toolBtn(Icons.VALIDATE, I18n.t("toolbar.validate"), () -> withActive(s -> s.getController().validate()), I18n.t("tooltip.validate")),
+            toolBtn(Icons.GRID, "", () -> withActive(s -> s.getController().showTable()), I18n.t("grid.title")),
             new Separator(Orientation.VERTICAL),
             toolBtn(Icons.FIND, I18n.t("toolbar.find"), () -> withActive(s -> s.getController().toggleSearch()), I18n.t("tooltip.find")),
             toolBtn(Icons.LINE, I18n.t("toolbar.line"), () -> withActive(s -> s.getController().showGoToLine()), I18n.t("tooltip.goToLine"))
@@ -718,6 +925,8 @@ public class MainStage {
 
     private Button toolBtn(String iconPath, String text, Runnable action, String tooltip) {
         Button b = new Button(text, Icons.of(iconPath));
+        b.setAccessibleText(tooltip);
+        if (Icons.VALIDATE.equals(iconPath)) b.getStyleClass().add("primary-action");
         b.setTooltip(new Tooltip(tooltip));
         b.setOnAction(e -> action.run());
         b.getStyleClass().add("toolbar-btn");
@@ -769,7 +978,9 @@ public class MainStage {
         acc.put(new KeyCodeCombination(KeyCode.DIGIT0, KeyCombination.CONTROL_DOWN),                        this::resetZoom);
         acc.put(new KeyCodeCombination(KeyCode.G, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getController().showGoToLine()));
         acc.put(new KeyCodeCombination(KeyCode.A, KeyCombination.CONTROL_DOWN),                             () -> withActive(s -> s.getEditorPane().selectAll()));
-        acc.put(new KeyCodeCombination(KeyCode.ESCAPE),                                                     () -> withActive(s -> s.getController().cancelRunningOperation()));
+        acc.put(new KeyCodeCombination(KeyCode.ESCAPE), () -> {
+            if (activeSession() != null) activeSession().getController().cancelRunningOperation();
+        });
         acc.put(new KeyCodeCombination(KeyCode.TAB, KeyCombination.CONTROL_DOWN),                           this::selectNextTab);
         acc.put(new KeyCodeCombination(KeyCode.TAB, KeyCombination.CONTROL_DOWN, KeyCombination.SHIFT_DOWN),this::selectPrevTab);
     }
@@ -851,7 +1062,7 @@ public class MainStage {
         }
         menuRecenti.getItems().add(new SeparatorMenuItem());
         MenuItem clear = new MenuItem(I18n.t("menu.file.recent.clear"));
-        clear.setOnAction(e -> { recentMgr.clear(); refreshRecentMenu(recentMgr.getRecentFiles()); });
+        clear.setOnAction(e -> { recentMgr.clear(); onFilesChanged(List.of()); });
         menuRecenti.getItems().add(clear);
     }
 

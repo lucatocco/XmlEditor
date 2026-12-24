@@ -1,50 +1,201 @@
 /* ─────────────────────────────────────────────
    XML Editor — Touch Informatica
-   editor.css  — system colors
+   editor.css  — superfici e colori condivisi
    ───────────────────────────────────────────── */
+
+.root {
+    -fx-base: #edf2f7;
+    -fx-background: #f5f7fb;
+    -fx-control-inner-background: #ffffff;
+    -fx-text-base-color: #20334a;
+    -fx-text-inner-color: #20334a;
+    -fx-accent: #087c78;
+    -fx-focus-color: #0c9890;
+    -fx-faint-focus-color: rgba(12,152,144,0.12);
+    -fx-font-size: 13px;
+    -surface: #ffffff;
+    -chrome: #f2f5fa;
+    -line: #dce3ed;
+    -ink: #1b2c44;
+    -muted: #596e85;
+    -highlight: #deefef;
+    -brand: #006f70;
+    -fx-background-color: -chrome;
+}
+.menu-bar, .main-toolbar {
+    -fx-background-color: -surface;
+    -fx-padding: 3 8;
+}
+.main-toolbar {
+    -fx-padding: 6 10;
+    -fx-spacing: 5;
+    -fx-border-color: -line;
+    -fx-border-width: 1 0;
+}
+.toolbar-btn, .recent-entry, .activity-bar .toggle-button {
+    -fx-background-color: transparent;
+    -fx-background-radius: 6;
+    -fx-padding: 7 9;
+    -fx-text-fill: -ink;
+    -fx-cursor: hand;
+}
+.toolbar-btn:hover, .recent-entry:hover, .recent-entry:focused, .toolbar-btn:focused {
+    -fx-background-color: -highlight;
+}
+.main-toolbar .primary-action, .brand-mark {
+    -fx-background-color: #087c78;
+    -fx-text-fill: white;
+    -fx-font-weight: bold;
+}
+.main-toolbar .primary-action:hover { -fx-background-color: #056561; }
+.main-toolbar .primary-action .toolbar-icon, .brand-mark .toolbar-icon { -fx-background-color: white; }
+.activity-bar {
+    -fx-background-color: #14283e;
+    -fx-padding: 8 6;
+    -fx-alignment: top-center;
+}
+.activity-bar .toolbar-btn, .activity-bar .toggle-button {
+    -fx-padding: 11;
+    -fx-background-insets: 0;
+}
+.activity-bar .toolbar-icon { -fx-background-color: #c1cede; }
+.activity-bar .toggle-button:selected { -fx-background-color: #274c60; }
+.activity-bar .toggle-button:selected .toolbar-icon { -fx-background-color: #70ebd8; }
+.activity-bar .button:hover, .activity-bar .toggle-button:hover,
+.activity-bar .button:focused, .activity-bar .toggle-button:focused { -fx-background-color: #38536d; }
+.documents {
+    -fx-open-tab-animation: none;
+    -fx-close-tab-animation: none;
+}
+.documents, .documents > .tab-header-area > .tab-header-background { -fx-background-color: -chrome; }
+.documents > .tab-header-area { -fx-padding: 0; }
+.documents .tab {
+    -fx-background-color: -chrome;
+    -fx-background-radius: 0;
+    -fx-background-insets: 0;
+    -fx-padding: 8 15;
+    -fx-border-width: 2 1 0 0;
+    -fx-border-color: transparent -line transparent transparent;
+}
+.documents .tab:hover { -fx-background-color: -highlight; }
+.documents .tab:selected {
+    -fx-border-color: -brand -line transparent transparent;
+    -fx-background-color: -surface;
+}
+.documents .tab .tab-label { -fx-text-fill: -muted; -fx-graphic-text-gap: 9; }
+.documents .tab:selected .tab-label { -fx-text-fill: -ink; -fx-font-weight: bold; }
+.documents .tab .focus-indicator { -fx-border-color: transparent; }
+.documents .tab .toolbar-icon, .recent-entry .toolbar-icon, .start-action .toolbar-icon,
+.workspace .tree-cell .toolbar-icon { -fx-background-color: -brand; }
+.workspace .tree-cell:selected .toolbar-icon { -fx-background-color: -fx-selection-bar-text; }
+.split-pane, .workspace, .tree-pane, .log-pane, .problems-pane { -fx-background-color: -surface; }
+.split-pane > .split-pane-divider { -fx-background-color: -line; -fx-padding: 2; }
+.split-pane > .split-pane-divider:hover { -fx-background-color: -brand; }
+.workspace, .tree-pane { -fx-padding: 5 7 0 7; -fx-spacing: 6; }
+.workspace .tree-view, .xml-tree, .problems-list, .log-area, .log-area .content {
+    -fx-background-color: -surface;
+    -fx-background-insets: 0;
+}
+.workspace .tree-cell, .xml-tree .tree-cell { -fx-graphic-text-gap: 8; -fx-padding: 4; }
+.workspace .tree-cell:filled:hover:!selected, .xml-tree .tree-cell:filled:hover:!selected {
+    -fx-background-color: -highlight;
+}
+.workspace .text-field, .tree-pane .text-field {
+    -fx-background-color: -chrome;
+    -fx-background-radius: 5;
+    -fx-border-color: -line;
+    -fx-border-radius: 5;
+    -fx-padding: 7 9;
+    -fx-prompt-text-fill: -muted;
+}
+.workspace .text-field:focused, .tree-pane .text-field:focused { -fx-border-color: -brand; }
+.start-page, .start-page > .viewport { -fx-background-color: -surface; -fx-padding: 0; }
+.brand-mark { -fx-padding: 18; -fx-background-radius: 13; }
+.brand-mark .toolbar-icon { -fx-scale-x: 1.8; -fx-scale-y: 1.6; }
+.product { -fx-font-size: 32px; -fx-font-weight: bold; -fx-text-fill: -ink; }
+.version {
+    -fx-background-color: -highlight;
+    -fx-text-fill: -brand;
+    -fx-padding: 4 9;
+    -fx-background-radius: 12;
+}
+.start-action {
+    -fx-background-color: -chrome;
+    -fx-background-radius: 9;
+    -fx-border-radius: 9;
+    -fx-border-color: -line;
+    -fx-padding: 15;
+    -fx-cursor: hand;
+    -fx-alignment: center-left;
+    -fx-font-weight: bold;
+}
+.start-action:hover, .start-action:focused {
+    -fx-background-color: -highlight;
+    -fx-border-color: -brand;
+}
+.recent-title { -fx-font-size: 15px; -fx-font-weight: bold; -fx-padding: 8 0; -fx-text-fill: -ink; }
+.recent-entry { -fx-alignment: center-left; -fx-padding: 8; }
+.start-page .label { -fx-text-fill: -ink; }
+.start-page .version { -fx-text-fill: -brand; }
+.start-page .muted, .start-hint, .workspace-info {
+    -fx-font-size: 12px;
+    -fx-text-fill: -muted;
+    -fx-font-weight: normal;
+}
+.start-page .start-hint { -fx-text-fill: -muted; -fx-padding: 16 0; -fx-border-color: -line; -fx-border-width: 1 0 0 0; }
+.start-page .hyperlink, .breadcrumb-segment { -fx-text-fill: -brand; }
 
 /* ── EDITOR (RichTextFX CodeArea) ── */
 .xml-code-area {
-    -fx-font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", "Courier New", monospace;
+    -fx-font-family: "Monospaced";
+    -fx-background-color: -surface;
     -fx-font-size: 13px;
 }
 
 /* Numerazione righe */
 .lineno {
-    -fx-font-family: "JetBrains Mono", "DejaVu Sans Mono", "Courier New", monospace;
+    -fx-font-family: "Monospaced";
+    -fx-text-fill: -muted;
+    -fx-background-color: -chrome;
     -fx-font-size: 12px;
     -fx-padding: 0 8 0 4;
 }
 
 /* ── SYNTAX HIGHLIGHTING ── */
-.xml-tag        { -fx-fill: #0050a0; }
-.xml-attr-name  { -fx-fill: #007000; }
-.xml-attr-value { -fx-fill: #a03000; }
-.xml-comment    { -fx-fill: #808080; -fx-font-style: italic; }
+.xml-tag, .tree-tag { -fx-fill: #175ab8; }
+.xml-attr-name  { -fx-fill: #007465; }
+.xml-attr-value { -fx-fill: #aa481c; }
+.xml-comment    { -fx-fill: #60728b; -fx-font-style: italic; }
 .xml-cdata      { -fx-fill: #005050; }
 .xml-decl       { -fx-fill: #6000a0; }
-.xml-text       { -fx-fill: inherit; }
+.xml-text, .tree-attr { -fx-fill: -ink; }
+.xml-code-area .caret { -fx-stroke: -ink; }
+.xml-code-area .selection { -fx-fill: -highlight; }
 .xml-matching-tag { -fx-background-color: #ffe08a; }
 
 /* ── LOG ── */
 .log-area {
-    -fx-font-family: "JetBrains Mono", "DejaVu Sans Mono", "Courier New", monospace;
+    -fx-font-family: "Monospaced";
     -fx-font-size: 12px;
 }
 
 /* ── STATUS BAR ── */
 .status-bar {
-    -fx-padding: 3 10;
+    -fx-padding: 5 14;
+    -fx-background-color: #075f62;
 }
 
 .status-label {
     -fx-font-size: 12px;
+    -fx-text-fill: white;
 }
 
 /* ── PANEL TITLE ── */
 .panel-title {
     -fx-font-weight: bold;
-    -fx-padding: 4 8;
+    -fx-padding: 8 9;
+    -fx-text-fill: -muted;
+    -fx-font-size: 12px;
     -fx-max-width: Infinity;
 }
 

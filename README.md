@@ -9,12 +9,12 @@ of every error, and formats XML even when it is broken.
 
 <p align="center">
   <a href="https://github.com/lucatocco/XmlEditor/releases/latest"><img src="https://img.shields.io/github/v/release/lucatocco/XmlEditor?label=download" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Windows | Linux">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue" alt="Windows | Linux | macOS">
   <img src="https://img.shields.io/badge/language-English%20%7C%20Italiano%20%7C%20Espa%C3%B1ol%20%7C%20Fran%C3%A7ais%20%7C%20Deutsch%20%7C%20Portugu%C3%AAs-blue" alt="English | Italiano | Español | Français | Deutsch | Português">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
-<p align="center"><img src="docs/images/screenshot.png" alt="XmlEditor validating a purchase order: the tree, the editor on the invalid Quantity element and the log with the error"></p>
+<p align="center"><img src="docs/images/workspace.png" alt="XmlEditor workspace in dark mode: file explorer, purchase order, XML outline and a Schematron error in the Problems panel"></p>
 
 ## Why XmlEditor
 
@@ -102,11 +102,29 @@ has to be installed system-wide.
 | Action | Shortcut |
 |--------|----------|
 | New tab | Ctrl+T |
+| Open folder | Ctrl+Shift+O |
+| Toggle file explorer | Ctrl+B |
+| Toggle XML structure | Ctrl+Shift+B |
+| Toggle validation log | Ctrl+J |
+| Toggle problems | Ctrl+Shift+J |
 | Close tab | Ctrl+W |
 | Next tab | Ctrl+Tab |
 | Previous tab | Ctrl+Shift+Tab |
 
 Each tab is an independent session with its own editor, tree, log and document state.
+
+**Workspace** — choose **File → Open folder** or drop a folder onto the window.
+The explorer on the left loads directories as you expand them. Search by
+filename across subfolders (case-insensitive, up to 300 results). Double-click
+a file or press Enter to open it. Files already open are selected without
+reloading. The refresh button rereads the folder; closing the folder keeps
+your documents open. The project requires no extra files or metadata.
+
+The left bar toggles the explorer, XML outline, validation log, problems and
+dark theme. Drag dividers to resize panels. The last folder, explorer width,
+panel visibility and theme are remembered. Use **File → Home** for recent
+projects and documents. Home also appears when the last tab closes or there
+is no document to restore at startup.
 
 ### File
 | Action | Shortcut |

@@ -84,6 +84,7 @@ public final class SchemaWindow {
             root.getChildren().add(pane);
         }
         stage.setScene(new Scene(root, 940, 620));
+        MainStage.inheritTheme(owner, stage);
         go(tree.getRoot().getChildren().getFirst(), false);
         stage.show();
     }

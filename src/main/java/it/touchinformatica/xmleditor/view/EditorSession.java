@@ -10,6 +10,7 @@ import javafx.geometry.Orientation;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.control.Tab;
+import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -34,6 +35,10 @@ public class EditorSession {
     private final ProblemsPane   problemsPane;
     private final HBox           breadcrumbBar;
     private final MainController controller;
+    private final SplitPane bottom = new SplitPane();
+    private final SplitPane vertical = new SplitPane();
+    private final SplitPane horizontal = new SplitPane();
+    private double treePosition = .77, consolePosition = .76, logPosition = .55;
 
     public EditorSession(XmlService xmlService,
                          RecentFilesManager recentMgr,
@@ -71,35 +76,19 @@ public class EditorSession {
         );
         this.controller.setSearchBar(searchBar);
 
-        // Layout interno al tab
-        //   ┌────────────────────────────────────────┐
-        //   │  searchBar (nascosta di default)       │
-        //   ├───────────┬────────────────────────────┤
-        //   │ treePane  │  editorPane                │
-        //   │           ├────────────────────────────┤
-        //   │           │  logPane                   │
-        //   └───────────┴────────────────────────────┘
-
-        javafx.scene.control.SplitPane bottomSplit = new javafx.scene.control.SplitPane();
-        bottomSplit.setOrientation(Orientation.HORIZONTAL);
-        bottomSplit.getItems().addAll(logPane, problemsPane);
-        bottomSplit.setDividerPositions(0.55);
-
-        javafx.scene.control.SplitPane vertSplit = new javafx.scene.control.SplitPane();
-        vertSplit.setOrientation(Orientation.VERTICAL);
-        vertSplit.getItems().addAll(editorPane, bottomSplit);
-        vertSplit.setDividerPositions(0.75);
-
-        javafx.scene.control.SplitPane horzSplit = new javafx.scene.control.SplitPane();
-        horzSplit.getItems().addAll(treePane, vertSplit);
-        horzSplit.setDividerPositions(0.22);
+        vertical.setOrientation(Orientation.VERTICAL);
+        horizontal.getItems().add(editorPane);
+        vertical.getItems().add(horizontal);
+        setPanels(true, true, true);
 
         BorderPane content = new BorderPane();
         content.setTop(new VBox(searchBar, breadcrumbBar));
-        content.setCenter(horzSplit);
+        content.setCenter(vertical);
+        content.setMinSize(0, 0);
 
         // Tab
         this.tab = new Tab();
+        tab.setGraphic(Icons.of(Icons.CODE));
         this.tab.setContent(content);
         this.tab.setUserData(this);   // ← fondamentale per activeSession()
         updateTabTitle(I18n.t("doc.untitled"));
@@ -158,6 +147,24 @@ public class EditorSession {
     // ──────────────────────────────────────────────
 
     public Tab            getTab()        { return tab; }
+
+    void setPanels(boolean tree, boolean log, boolean problems) {
+        if (!horizontal.getDividers().isEmpty()) treePosition = horizontal.getDividerPositions()[0];
+        if (!vertical.getDividers().isEmpty()) consolePosition = vertical.getDividerPositions()[0];
+        if (!bottom.getDividers().isEmpty()) logPosition = bottom.getDividerPositions()[0];
+        toggle(horizontal, treePane, tree, 1);
+        toggle(bottom, logPane, log, 0);
+        toggle(bottom, problemsPane, problems, bottom.getItems().size());
+        toggle(vertical, bottom, log || problems, 1);
+        horizontal.setDividerPositions(treePosition);
+        vertical.setDividerPositions(consolePosition);
+        bottom.setDividerPositions(logPosition);
+    }
+
+    private static void toggle(SplitPane parent, javafx.scene.Node child, boolean show, int position) {
+        if (!show) parent.getItems().remove(child);
+        else if (!parent.getItems().contains(child)) parent.getItems().add(position, child);
+    }
     public EditorPane     getEditorPane() { return editorPane; }
     public MainController getController() { return controller; }
     public boolean        isModified()    { return editorPane.isModified(); }

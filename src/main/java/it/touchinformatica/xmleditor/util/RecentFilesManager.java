@@ -20,7 +20,15 @@ public class RecentFilesManager {
     private final List<Path> recentFiles = new ArrayList<>();
 
     public RecentFilesManager() {
-        this.prefs = Preferences.userNodeForPackage(RecentFilesManager.class);
+        this(Preferences.userNodeForPackage(RecentFilesManager.class));
+    }
+
+    public static RecentFilesManager projects() {
+        return new RecentFilesManager(Preferences.userNodeForPackage(RecentFilesManager.class).node("projects"));
+    }
+
+    private RecentFilesManager(Preferences prefs) {
+        this.prefs = prefs;
         load();
     }
 

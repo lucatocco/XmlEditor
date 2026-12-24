@@ -126,6 +126,10 @@ public class MainController {
 
     /** Scarta i risultati di aperture/importazioni iniziate prima dell'ultima. */
     private final AtomicLong openGeneration = new AtomicLong();
+    private Path openingPath;
+
+    /** Identità della scheda durante la lettura, mai usata come destinazione di salvataggio. */
+    public Path sessionPath() { return openingPath == null ? getCurrentPath() : openingPath; }
     private final AtomicLong xsdInstallGeneration = new AtomicLong();
     /** Schema scelto mentre la sua copia nella cartella è ancora in corso. */
     private volatile Path pendingXsdPath;
@@ -423,6 +427,7 @@ public class MainController {
     public void newFile() {
         if (!confirmDiscardChanges()) return;
         openGeneration.incrementAndGet();          // annulla aperture in corso
+        openingPath = null;
         xsdInstallGeneration.incrementAndGet();
         pendingXsdPath = null;
         editorPane.newDocument();
@@ -433,6 +438,7 @@ public class MainController {
         currentDoc = null;
         currentXsdPath = null;   // uno schema caricato a mano vale solo per il documento precedente
         updateTabTitle.accept(I18n.t("doc.untitled"));
+        refreshRecentMenu.accept(recentMgr.getRecentFiles());
         logPane.log(I18n.t("log.newDocument"), "info");
         statusBar.setStatus(I18n.t("status.ready"));
     }
@@ -477,6 +483,7 @@ public class MainController {
         pendingXsdPath = null;
         xsdInstallGeneration.incrementAndGet();
         long token = openGeneration.incrementAndGet();
+        openingPath = path;
         String baseline = editorPane.getText();
         statusBar.setStatus(I18n.t("log.loading", path.getFileName()));
         Thread.ofVirtual().start(() -> {
@@ -511,10 +518,12 @@ public class MainController {
                 final boolean hugeLine = EditorPane.hasHugeLine(content);
                 Platform.runLater(() -> {
                     if (disposed || token != openGeneration.get()) return;
+                    openingPath = null;
                     if (!editorPane.getText().equals(baseline)) {
                         // L'utente ha digitato nel documento vecchio mentre
                         // questo veniva letto: non sovrascrivere quelle modifiche.
                         logPane.log(I18n.t("log.openSuperseded"), "warn");
+                        refreshRecentMenu.accept(recentMgr.getRecentFiles());
                         statusBar.setStatus(I18n.t("status.ready"));
                         return;
                     }
@@ -550,8 +559,12 @@ public class MainController {
                 });
             } catch (IOException e) {
                 Platform.runLater(() -> {
-                    if (!disposed && token == openGeneration.get())
+                    if (!disposed && token == openGeneration.get()) {
+                        openingPath = null;
+                        refreshRecentMenu.accept(recentMgr.getRecentFiles());
                         logPane.log(I18n.t("log.openError", e.getMessage()), "error");
+                        statusBar.setStatus(I18n.t("log.openError", e.getMessage()));
+                    }
                 });
             }
         });

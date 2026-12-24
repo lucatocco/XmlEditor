@@ -61,6 +61,7 @@ public final class InvoicePreview {
             new Label("+"), spacer, print, export);
         var root = new BorderPane(scroll, toolbar, null, null, null);
         stage.setScene(new Scene(root, 850, 790));
+        MainStage.inheritTheme(owner, stage);
         stage.setMinWidth(620);
         stage.show();
         showPage(0);

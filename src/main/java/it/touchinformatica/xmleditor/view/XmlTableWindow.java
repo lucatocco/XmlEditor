@@ -95,6 +95,7 @@ public final class XmlTableWindow {
         });
         stage.setOnCloseRequest(e -> { e.consume(); close(); });
         stage.setScene(new Scene(root, 990, 615));
+        MainStage.inheritTheme(owner, stage);
         stage.setMinWidth(690);
         stage.setMinHeight(350);
         stage.show();

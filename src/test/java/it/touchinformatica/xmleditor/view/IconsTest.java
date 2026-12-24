@@ -30,10 +30,12 @@ class IconsTest {
     }
 
     @Test
-    @DisplayName("ogni pulsante della toolbar ha il suo tracciato")
+    @DisplayName("toolbar, barra laterale e workspace hanno tutti i tracciati")
     void allIconsDeclared() {
-        assertEquals(10, iconFields().size(),
-            "il numero di icone non corrisponde ai pulsanti della toolbar");
+        var names = iconFields().stream().map(Field::getName).toList();
+        assertTrue(names.containsAll(List.of("NEW_TAB", "OPEN", "SAVE", "UNDO", "REDO", "FORMAT",
+            "SCHEMA", "VALIDATE", "FIND", "LINE", "HOME", "FOLDER", "CODE", "TREE", "LOG",
+            "ISSUES", "THEME", "REFRESH", "CLOSE", "GRID")));
     }
 
     @Test
