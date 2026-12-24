@@ -5,7 +5,7 @@ from pathlib import Path
 
 PACKAGE = "TouchInformatica.XmlEditor"
 REPO = "https://github.com/lucatocco/XmlEditor"
-SCHEMA = "1.28.0"
+SCHEMA = "1.10.0"
 
 
 def generate(version, digest, product, upgrade):
