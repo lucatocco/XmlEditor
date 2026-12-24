@@ -1,0 +1,72 @@
+name: WinGet manifest
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+permissions:
+  contents: read
+concurrency: winget-manifest
+jobs:
+  verify:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build manifest from published MSI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = gh api repos/lucatocco/XmlEditor/releases/latest | ConvertFrom-Json
+          if ($release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Invalid release tag' }
+          $version = $Matches[1]
+          $asset = $release.assets | Where-Object name -eq "XML.Editor-$version.msi"
+          $url = "https://github.com/lucatocco/XmlEditor/releases/download/v$version/XML.Editor-$version.msi"
+          if ($asset.browser_download_url -cne $url) { throw 'Unexpected release asset' }
+          $msi = Join-Path $env:RUNNER_TEMP 'XmlEditor.msi'
+          Invoke-WebRequest $url -OutFile $msi
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash
+          if ($asset.digest -ne "sha256:$hash") { throw 'Checksum mismatch' }
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.OpenDatabase($msi, 0)
+          function Read-Property([string]$key) {
+            $view = $db.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='$key'")
+            $view.Execute()
+            $value = $view.Fetch().StringData(1)
+            $view.Close()
+            return $value
+          }
+          if ((Read-Property 'ProductName') -ne 'XML Editor' -or
+              (Read-Property 'Manufacturer') -ne 'Touch Informatica S.r.l.s.' -or
+              (Read-Property 'ProductVersion') -ne $version -or
+              (Read-Property 'ALLUSERS') -ne '1') { throw 'Unexpected MSI metadata' }
+          $code = Read-Property 'ProductCode'
+          $upgrade = Read-Property 'UpgradeCode'
+          python install/winget.py $version $hash $code $upgrade
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "XML_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Validate and install in a clean Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Get-Command winget -ErrorAction SilentlyContinue)) {
+            Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Force -Repository PSGallery
+            Repair-WinGetPackageManager -AllUsers -Latest
+          }
+          winget --version
+          winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          winget validate --manifest .\winget
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          winget install --manifest .\winget --silent --accept-source-agreements --accept-package-agreements --disable-interactivity
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = "$env:ProgramFiles\XML Editor"
+          if (!(Test-Path "$dir\XML Editor.exe") -or !(Test-Path "$dir\app\XmlEditor-$env:XML_VERSION.jar")) { throw 'Installed files missing' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winget-${{ env.XML_VERSION }}
+          path: winget/*.yaml
+          if-no-files-found: error
