@@ -54,7 +54,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (!(Get-Command winget -ErrorAction SilentlyContinue)) {
+          if (!(Get-Command winget -ErrorAction SilentlyContinue) -or [version]((winget --version).TrimStart('v')) -lt [version]'1.28.0') {
             Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Force -Repository PSGallery
             Repair-WinGetPackageManager -AllUsers -Latest
           }
