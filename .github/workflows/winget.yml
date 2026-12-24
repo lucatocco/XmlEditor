@@ -34,9 +34,11 @@ jobs:
           $db = $installer.OpenDatabase($msi, 0)
           function Read-Property([string]$key) {
             $view = $db.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='$key'")
-            $view.Execute()
-            $value = $view.Fetch().StringData(1)
-            $view.Close()
+            $null = $view.Execute()
+            $record = $view.Fetch()
+            $value = $record.GetType().InvokeMember('StringData','GetProperty',$null,$record,@(1))
+            $null = $view.Close()
+            Write-Host "$key = $value"
             return $value
           }
           if ((Read-Property 'ProductName') -ne 'XML Editor' -or
