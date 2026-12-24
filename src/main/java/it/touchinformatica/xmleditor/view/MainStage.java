@@ -6,6 +6,7 @@ import it.touchinformatica.xmleditor.util.AppInfo;
 import it.touchinformatica.xmleditor.util.SessionManager;
 import it.touchinformatica.xmleditor.util.I18n;
 import it.touchinformatica.xmleditor.util.UpdateChecker;
+import it.touchinformatica.xmleditor.util.UsageStats;
 import it.touchinformatica.xmleditor.util.RecentFilesManager;
 import it.touchinformatica.xmleditor.util.XsdFolderManager;
 import javafx.application.Platform;
@@ -864,7 +865,19 @@ public class MainStage {
         miDark.setOnAction(e -> setDarkTheme(miDark.isSelected()));
 
         Menu menuSettings = new Menu(I18n.t("menu.settings"));
-        menuSettings.getItems().addAll(menuLingua, new SeparatorMenuItem(), miDark, miAutoUpdate);
+        var stats = new CheckMenuItem(I18n.t("usage.title"));
+        stats.setSelected(UsageStats.enabled());
+        stats.setOnAction(e -> {
+            if (stats.isSelected()) {
+                var prompt = new Alert(Alert.AlertType.CONFIRMATION, I18n.t("usage.details"),
+                    ButtonType.CANCEL, ButtonType.OK);
+                prompt.initOwner(stage);
+                prompt.setHeaderText(I18n.t("usage.title"));
+                stats.setSelected(prompt.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK);
+            }
+            UsageStats.setEnabled(stats.isSelected());
+        });
+        menuSettings.getItems().addAll(menuLingua, new SeparatorMenuItem(), miDark, miAutoUpdate, stats);
         return menuSettings;
     }
 
@@ -1084,6 +1097,7 @@ public class MainStage {
 
     public void show() {
         stage.show();
+        UsageStats.onLaunch();
         checkForUpdatesAtStartup();
     }
 }

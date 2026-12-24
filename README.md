@@ -82,7 +82,9 @@ source (JDK 21 + Maven):
 Maintainers can build both Linux archives locally with
 `./install/build-user-package.sh` (no fakeroot needed).
 
-**macOS** — download the `.dmg` from the release and drag XML Editor into
+**macOS (Apple Silicon)** — run `brew install --cask lucatocco/tap/xmleditor`
+using our [Homebrew tap](https://github.com/lucatocco/homebrew-tap),
+or download the `.dmg` from the release and drag XML Editor into
 Applications. The DMG is not code-signed, so Gatekeeper asks for confirmation
 the first time (*Open Anyway* in Privacy & Security settings). The same
 executable also works headless on every platform (`--help`/`--version`,
@@ -112,6 +114,14 @@ has to be installed system-wide.
 | Previous tab | Ctrl+Shift+Tab |
 
 Each tab is an independent session with its own editor, tree, log and document state.
+
+**Optional usage statistics** are off by default. Enable or revoke participation
+in Settings. At opt-in and on subsequent launches, at most once per UTC day
+per profile after successful delivery, the app sends one byte (`1` for the
+first participation or `0` for a return) to Touch Informatica over HTTPS.
+The server sees the source IP during the connection; the counter stores only
+daily totals. No document, filename, identifier or OS is sent. The last
+successful date stays in local preferences. Offline mode suppresses this signal.
 
 **Workspace** — choose **File → Open folder** or drop a folder onto the window.
 The explorer on the left loads directories as you expand them. Search by
